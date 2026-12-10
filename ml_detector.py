@@ -13,12 +13,19 @@ Pipeline: PacketRecord -> FlowTracker -> KddFeatureExtractor -> binary XGBoost
 Alerts are raised when a flow finishes (RST, FIN/FIN, or 30 s idle), so ML alerts
 lag the rule engine by up to the idle timeout. The alert timestamp is packet time.
 Detection only; nothing is blocked or sent.
+
+Optional fusion with the rule engine (wired by main.py via the `corroborate`
+constructor argument): a flow the multiclass model calls "normal" but the binary
+model isn't very sure about is normally dropped. If the rule engine's live
+per-source window independently matches an attack pattern for that source right
+now, the alert is kept instead of dropped, and named after the rule match. Each
+detector still runs standalone if the other is disabled.
 """
 from __future__ import annotations
 
 import json
 import os
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from capture.flow_tracker import Flow, FlowTracker
 from capture.kdd_features import KddFeatureExtractor
@@ -56,7 +63,8 @@ class MLDetector:
                  idle_timeout: float = DEFAULT_CONFIG.flow_idle_timeout,
                  prob_threshold: float = DEFAULT_PROB_THRESHOLD,
                  cooldown_seconds: float = 10.0,
-                 report_unclassified: bool = False) -> None:
+                 report_unclassified: bool = False,
+                 corroborate: Optional[Callable[[str], Optional[str]]] = None) -> None:
         try:
             import joblib
             import pandas as pd
@@ -75,6 +83,12 @@ class MLDetector:
         # are "ml_anomaly". They are noisy on loopback (the sensor also sees the dashboard's
         # own traffic and kernel replies), so they are dropped unless asked for.
         self.report_unclassified = report_unclassified
+        # Optional hook into the rule engine's live per-source window (see main.py):
+        # given a source IP, returns the rule attack type it currently matches
+        # (e.g. "port_scan"), or None. Lets a borderline ML call that the
+        # multiclass model would otherwise call "normal" be rescued -- and
+        # correctly named -- when independent rule-engine evidence corroborates it.
+        self.corroborate = corroborate
         self.cooldown_seconds = cooldown_seconds
         self.extractor = KddFeatureExtractor()
         self.flows = FlowTracker(idle_timeout)
@@ -132,9 +146,10 @@ class MLDetector:
             flow = kept[i]
             if isinstance(name, int) or str(name).isdigit():
                 name = self.labels[int(name)]
-            if str(name) == "normal" and probs[i] < DISAGREE_MIN_PROB:
+            rule_attack = self.corroborate(flow.src_ip) if self.corroborate else None
+            if str(name) == "normal" and probs[i] < DISAGREE_MIN_PROB and rule_attack is None:
                 continue
-            attack = attack_type_for(str(name), rows[i])
+            attack = rule_attack or attack_type_for(str(name), rows[i])
             if attack == "ml_anomaly" and not self.report_unclassified:
                 continue
             key = (flow.src_ip, attack)
@@ -152,5 +167,6 @@ class MLDetector:
                 "threshold": self.prob_threshold,
                 "window_sec": None,
                 "ml_label": str(name),
+                "corroborated": rule_attack is not None,
             })
         return alerts

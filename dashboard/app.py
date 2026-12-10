@@ -110,6 +110,10 @@ def create_app(paths: sv.Paths, demo: bool = False, refresh_seconds: float = 3.0
     def api_models():
         return jsonify(sv.model_comparison())
 
+    @app.get("/api/threshold-sweep")
+    def api_threshold_sweep():
+        return jsonify(sv.threshold_sweep())
+
     @app.get("/api/tuning")
     def api_tuning():
         return jsonify(sv.tuning(paths))

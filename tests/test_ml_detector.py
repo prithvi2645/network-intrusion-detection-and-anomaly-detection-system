@@ -92,3 +92,31 @@ def test_alert_uses_shared_format(detector):
     a = _run(detector(), [pkt(i * .005, sport=1024 + i, flags="S", length=60)
                           for i in range(400)])[0]
     assert {"timestamp", "source_ip", "attack_type", "detector"} <= set(a)
+
+
+def test_rule_engine_corroboration_rescues_a_borderline_call(detector):
+    """A flow the multiclass model calls "normal" but the binary model is only
+    moderately sure about (0.5 <= prob < 0.9) is normally dropped. If the rule
+    engine's live window for that source independently matches an attack right
+    now, main.py's `corroborate` hook should rescue and correctly name it."""
+    import numpy as np
+
+    class BorderlineBinary:
+        def predict_proba(self, df):
+            return np.tile([0.3, 0.7], (len(df), 1))
+
+    class DisagreeingMulticlass:
+        def predict(self, df):
+            return ["normal"] * len(df)
+
+    packets = [pkt(i * .005, src="10.0.0.77", sport=1024 + i, flags="S", length=60)
+               for i in range(5)]
+
+    rescued = detector(corroborate=lambda ip: "port_scan" if ip == "10.0.0.77" else None)
+    rescued.binary, rescued.multiclass = BorderlineBinary(), DisagreeingMulticlass()
+    alerts = _run(rescued, packets)
+    assert alerts and alerts[0]["attack_type"] == "port_scan" and alerts[0]["corroborated"] is True
+
+    dropped = detector()  # no corroborate hook: same borderline call stays dropped
+    dropped.binary, dropped.multiclass = BorderlineBinary(), DisagreeingMulticlass()
+    assert _run(dropped, packets) == []

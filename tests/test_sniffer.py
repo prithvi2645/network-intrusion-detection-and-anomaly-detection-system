@@ -7,13 +7,17 @@ from capture.sniffer import read_pcap
 
 
 def test_read_pcap_parses_fields(tmp_path):
+    # explicit MACs: otherwise scapy resolves them on the network (needs Npcap on Windows)
+    def eth():
+        return Ether(src="00:00:00:00:00:01", dst="00:00:00:00:00:02")
+
     pkts = [
-        Ether() / IP(src="10.0.0.1", dst="10.0.0.2") / TCP(sport=1234, dport=80, flags="S"),
-        Ether() / IP(src="10.0.0.2", dst="10.0.0.1") / TCP(sport=80, dport=1234, flags="SA"),
-        Ether() / IP(src="10.0.0.1", dst="10.0.0.3") / UDP(sport=5000, dport=53) / b"hi",
-        Ether() / IP(src="10.0.0.1", dst="10.0.0.2") / ICMP(type=8),
-        Ether() / ARP(),                                   # skipped: not IP
-        Ether() / IPv6() / TCP(),                          # skipped: IPv6
+        eth() / IP(src="10.0.0.1", dst="10.0.0.2") / TCP(sport=1234, dport=80, flags="S"),
+        eth() / IP(src="10.0.0.2", dst="10.0.0.1") / TCP(sport=80, dport=1234, flags="SA"),
+        eth() / IP(src="10.0.0.1", dst="10.0.0.3") / UDP(sport=5000, dport=53) / b"hi",
+        eth() / IP(src="10.0.0.1", dst="10.0.0.2") / ICMP(type=8),
+        eth() / ARP(),                                   # skipped: not IP
+        eth() / IPv6() / TCP(),                          # skipped: IPv6
     ]
     for i, p in enumerate(pkts):
         p.time = 100.0 + i

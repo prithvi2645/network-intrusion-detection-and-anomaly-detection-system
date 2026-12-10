@@ -11,3 +11,5 @@ logs/*.csv
 logs/thresholds.json
 logs/alerts.csv.bak.*
 logs/alerts_cleared_at
+# NSL-KDD dataset: large, download it yourself (see actual_ml/README.md)
+actual_ml/data/

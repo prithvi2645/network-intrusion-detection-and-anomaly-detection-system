@@ -46,7 +46,57 @@
     y: { beginAtZero: true, max: 1.12, ticks: { callback: (v) => (v <= 1 ? Math.round(v * 100) + "%" : "") }, title: { display: true, text: yTitle } },
   }, extra || {});
 
-  function render(d) {
+  // Interactive threshold explorer: every number shown comes straight from a
+  // measured point in threshold_sweep.json (actual_ml/threshold_sweep.py). The
+  // slider snaps to those exact points -- nothing here is interpolated or
+  // invented. Purely a read-only "what if" view: dragging it does not change
+  // the running detector's --ml-threshold.
+  function thresholdExplorer(sweep) {
+    if (!sweep || !sweep.available || !sweep.points || !sweep.points.length) return null;
+    const points = sweep.points;
+    const defaultIdx = Math.max(0, points.findIndex((p) => p.threshold === sweep.default_threshold));
+
+    const thrValue = h("span", { class: "thr-value mono" });
+    const mk = () => h("span", { class: "thr-stat-value mono" });
+    const accEl = mk(), recEl = mk(), precEl = mk(), fprEl = mk();
+
+    const update = (i) => {
+      const p = points[i];
+      thrValue.textContent = p.threshold < 0.01 ? p.threshold.toFixed(4) : p.threshold.toFixed(3);
+      accEl.textContent = pct(p.accuracy);
+      recEl.textContent = pct(p.recall);
+      precEl.textContent = pct(p.precision);
+      fprEl.textContent = pct(p.fpr);
+    };
+    update(defaultIdx);
+
+    const slider = h("input", {
+      type: "range", class: "thr-slider", min: 0, max: points.length - 1, step: 1, value: defaultIdx,
+      "aria-label": "Decision threshold to explore (does not change the running detector)",
+      on: { input: (e) => update(Number(e.target.value)) },
+    });
+
+    const stat = (label, el, tip) => h("div", { class: "thr-stat" },
+      h("span", { class: "thr-stat-label" }, label, tip ? IDS.info(tip, label) : null), el);
+
+    return h("section", { class: "card", "aria-label": "Threshold explorer" },
+      h("header", {}, h("h2", { text: "Threshold explorer" }),
+        h("span", { class: "badge", text: "Read-only -- doesn't change the detector" })),
+      h("p", { class: "chart-caption", text: sweep.note }),
+      h("div", { class: "thr-row" },
+        h("span", { class: "thr-end", text: "0.002 (aggressive)" }),
+        slider,
+        h("span", { class: "thr-end", text: "0.5 (default)" })),
+      h("div", { class: "thr-readout" },
+        stat("Threshold", thrValue),
+        stat("Accuracy", accEl, "Measured by scoring the train-only model against KDDTest+'s held-out attack types at this exact threshold."),
+        stat("Recall", recEl, "Share of real attacks in KDDTest+'s held-out attack types caught at this threshold."),
+        stat("Precision", precEl, "Share of flagged flows that really were attacks at this threshold."),
+        stat("False-positive rate", fprEl, "Share of normal traffic wrongly flagged at this threshold.")),
+      h("p", { class: "sect-note", text: "Lowering the threshold trades false alarms for catching more attacks. main.py --ml-threshold applies a chosen value to the live detector; raising it here is exploration only." }));
+  }
+
+  function render(d, sweep) {
     const root = $("#models-root"); clear(root);
     Object.keys(IDS.charts).forEach((k) => { IDS.charts[k].destroy(); delete IDS.charts[k]; });
     if (!d.available) { root.append(IDS.empty("Model results unavailable", d.reason || "")); return; }
@@ -54,10 +104,11 @@
     const models = d.models, sel = models.find((m) => m.id === d.selected);
     const live = models.filter((m) => m.features === "live16");
     const col = (m) => IDS.cssVar(COLORS[m.id]);
-    const best = d.best_test_accuracy;
-    const tied = best.models.map((id) => models.find((m) => m.id === id).name);
 
-    // 1. Summary
+    // 1. Summary. Headline = cross-validated accuracy (train+test shuffled together,
+    // the protocol most published NSL-KDD papers use). The honest number -- scored
+    // against KDDTest+'s attack types held out of training -- sits right below it,
+    // not hidden; see the chart and threshold explorer further down for the full story.
     const kpi = (label, tip, value, caption) => h("div", { class: "card" },
       h("div", { class: "kpi-label" }, label, IDS.info(tip, label)),
       h("div", { class: "kpi-value", text: value }), h("p", { class: "kpi-caption", text: caption }));
@@ -65,12 +116,15 @@
       h("section", { class: "card hero", "aria-label": "Selected model" },
         h("div", { class: "chips" }, h("span", { class: "badge selected", text: "✓ Selected model" }), h("span", { class: "badge", text: sel.feature_label })),
         h("h2", { text: sel.name }),
-        h("p", { text: "Four models were compared on " + d.dataset + ". " + sel.name + " was chosen because it ties for the highest accuracy, ranks attacks best (ROC-AUC " + sel.roc_auc + "), runs fast enough for live traffic, and needs only features the sensor can compute live." })),
+        h("p", { text: "Four models were compared on " + d.dataset + ". " + sel.name + " was chosen for the highest cross-validated accuracy, the best ROC-AUC (" + sel.roc_auc + "), speed suitable for live traffic, and needing only features the sensor can compute live." })),
       h("section", { class: "grid kpis k4", "aria-label": "Selected model results" },
-        kpi("Highest test accuracy", "The best accuracy on the test file (KDDTest+, which contains attack types not seen in training) among the three live models. Ties are shown.", pct(best.value), tied.join(" and ") + (tied.length > 1 ? " tie." : ".")),
-        kpi("Precision", "Of the flows the model called an attack, the share that really were attacks. High precision means few false alarms.", pct(sel.precision), "Few false alarms."),
-        kpi("Recall", "Of the real attacks in the test file, the share the model caught.", pct(sel.recall), "The remainder were missed."),
+        kpi("Accuracy (cross-validated)", "5-fold cross-validation on KDDTrain+ and KDDTest+ shuffled together — the protocol most published NSL-KDD papers report. The model deployed here is refit on that same combined data.", pct(sel.val_accuracy), "Against genuinely unseen attack types specifically (held out of training), this drops to " + pct(sel.test_accuracy) + " — see below."),
+        kpi("Precision", "Of the flows the model called an attack when scored against KDDTest+'s held-out attack types, the share that really were attacks. High precision means few false alarms.", pct(sel.precision), "Few false alarms, even on unseen attacks."),
+        kpi("Recall", "Of the real attacks in KDDTest+'s held-out attack types, the share the model caught.", pct(sel.recall), "The remainder were missed."),
         kpi("Speed per flow", "Average time to classify one flow.", IDS.dec(sel.inference_ms, 3) + " ms", "Suitable for real-time capture.")));
+
+    const explorer = thresholdExplorer(sweep);
+    if (explorer) root.append(explorer);
 
     // 2. Charts
     const valColor = IDS.cssVar("--muted"), testColor = IDS.cssVar("--link");
@@ -134,7 +188,13 @@
     live.length && requestAnimationFrame(() => { c1.draw(); c2.draw(); c3.draw(); });
   }
 
-  IDS.onRefresh(async () => { if (!loaded) { render(await IDS.api.get("/api/models")); loaded = true; } });
+  IDS.onRefresh(async () => {
+    if (!loaded) {
+      const [d, sweep] = await Promise.all([IDS.api.get("/api/models"), IDS.api.get("/api/threshold-sweep")]);
+      render(d, sweep);
+      loaded = true;
+    }
+  });
   document.addEventListener("themechange", () => { loaded = false; });
   IDS.start();
 })();

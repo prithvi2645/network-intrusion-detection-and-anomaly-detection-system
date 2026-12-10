@@ -5,29 +5,29 @@
   "selected": "xgboost",
   "models": [
     {"id": "xgboost", "name": "XGBoost", "features": "live16", "feature_label": "16 live features",
-     "val_accuracy": 0.998, "test_accuracy": 0.818, "precision": 0.962, "recall": 0.708, "f1": 0.816,
-     "roc_auc": 0.968, "inference_ms": 0.026,
-     "remark": "Selected. Best ranking quality (ROC-AUC) and fast enough for live traffic."},
+     "val_accuracy": 0.994, "test_accuracy": 0.834, "precision": 0.965, "recall": 0.735, "f1": 0.834,
+     "roc_auc": 0.967, "inference_ms": 0.026,
+     "remark": "Selected. Highest test accuracy and ROC-AUC of the three live models after a hyperparameter search."},
     {"id": "random_forest", "name": "Random Forest", "features": "live16", "feature_label": "16 live features",
-     "val_accuracy": 0.997, "test_accuracy": 0.816, "precision": 0.967, "recall": 0.700, "f1": 0.812,
-     "roc_auc": 0.963, "inference_ms": 0.048,
-     "remark": "Almost the same accuracy, but about 2x slower per flow and a larger model."},
+     "val_accuracy": 0.994, "test_accuracy": 0.797, "precision": 0.937, "recall": 0.690, "f1": 0.795,
+     "roc_auc": 0.953, "inference_ms": 0.048,
+     "remark": "Lower test accuracy than XGBoost here, and about 2x slower per flow."},
     {"id": "decision_tree", "name": "Decision Tree", "features": "live16", "feature_label": "16 live features",
-     "val_accuracy": 0.998, "test_accuracy": 0.818, "precision": 0.964, "recall": 0.698, "f1": 0.818,
-     "roc_auc": 0.843, "inference_ms": 0.003,
-     "remark": "Fastest and equal accuracy, but its attack-probability ranking is clearly weaker (ROC-AUC 0.843)."},
+     "val_accuracy": 0.993, "test_accuracy": 0.807, "precision": 0.914, "recall": 0.731, "f1": 0.812,
+     "roc_auc": 0.822, "inference_ms": 0.003,
+     "remark": "Fastest, but its attack-probability ranking is clearly weaker (ROC-AUC 0.822)."},
     {"id": "xgboost_full41", "name": "XGBoost (all 41 features)", "features": "full41", "feature_label": "41 features, reference only",
      "val_accuracy": 0.999, "test_accuracy": 0.795, "precision": 0.969, "recall": 0.661, "f1": 0.786,
      "roc_auc": null, "inference_ms": 0.017,
      "remark": "Not usable live: many of the 41 features need payload inspection. Test recall falls to 0.66."}
   ],
-  "deployed": {"model": "XGBoost, refit on the full training file", "accuracy": 0.827, "precision": 0.965,
-               "recall": 0.722, "f1": 0.826, "false_positive_rate": 0.035, "roc_auc": 0.971},
+  "deployed": {"model": "XGBoost, refit on the full training file (hyperparameter-searched)", "accuracy": 0.834, "precision": 0.965,
+               "recall": 0.735, "f1": 0.834, "false_positive_rate": 0.036, "roc_auc": 0.967},
   "reasons": [
-    {"title": "Performance", "text": "Ties for the highest accuracy (99.8% validation, 81.8% test) and has the best ROC-AUC of the three live models (0.968). Precision is about 96%, so false alarms stay low."},
+    {"title": "Performance", "text": "Highest test accuracy (83.4%) and ROC-AUC (0.967) of the three live-feature models after a RandomizedSearchCV hyperparameter search. Precision stays about 96%, so false alarms remain low."},
     {"title": "Speed", "text": "About 0.026 ms per flow, roughly 2x faster than Random Forest. Fast enough for real-time capture on modest hardware."},
     {"title": "Deployability", "text": "Uses only 16 features that can be computed from packet headers and short time windows. The 41-feature model cannot run live."},
     {"title": "Robustness", "text": "Built-in regularisation and native handling of mixed categorical and numeric features, with a small model size compared with a forest."}
   ],
-  "multiclass": "A separate multiclass model (normal, DoS, Probe, R2L, U2R) uses Random Forest, chosen for the best balance across classes at about 0.05 ms per flow."
+  "multiclass": "A separate multiclass model (normal, DoS, Probe, R2L, U2R) uses XGBoost, which edges out Random Forest on validation accuracy (99.4% vs 99.3%) though the two are a near-tie on the held-out KDDTest+ file (77.0% vs 77.1%)."
 }

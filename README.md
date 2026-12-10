@@ -48,6 +48,11 @@ python alerts/logger.py evaluate --labels logs/labels.csv
 trained on 1999-era traffic, so expect false positives on unusual-but-benign traffic and misses on attacks unlike NSL-KDD
 (e.g. a ping flood with standard 56-byte payloads; the rule engine still catches that).
 
+In `--detector both`, the ML detector also checks the rule engine's live per-source window: a borderline
+ML call (multiclass says "normal", binary probability between 0.5 and 0.9) that would otherwise be dropped
+is kept — and correctly named — when the rule engine independently matches an attack for that source right
+now. See `ml_detector.py`'s module docstring and `docs/PROJECT_DETAILS.md` §4.3.
+
 ## Dashboard (read-only)
 A monitoring and analysis web UI. It only **reads** the IDS log files; it never writes to
 `logs/alerts.csv`, never changes thresholds and never sends or scans traffic.
@@ -71,6 +76,10 @@ All assets (including Chart.js 4.4.1 in `dashboard/static/vendor/`) are local; n
   (explanation + why it fired); "N new alerts" pill instead of auto-reshuffling; CSV export of the current filter.
 - **Evaluation**: per-run DETECTED / MISSED from `alerts.logger.evaluate_alerts`, false alarms, median delay,
   current thresholds, and strip plots of tuning counters per label with the threshold line.
+- **Models**: ML model comparison (`actual_ml/README.md`'s two evaluation protocols, side by side) and a
+  **threshold explorer** — a slider over 26 measured points (`actual_ml/threshold_sweep.py`) showing the real
+  accuracy/precision/recall/false-positive-rate at each decision threshold. Exploration only: it never changes
+  the running detector's `--ml-threshold`.
 
 ### Files read
 `logs/alerts.csv`, `logs/thresholds.json`, `logs/labels.csv`, `logs/tuning_metrics.csv`, optional `logs/traffic_stats.csv`.

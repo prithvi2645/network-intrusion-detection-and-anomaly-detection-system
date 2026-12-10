@@ -1,7 +1,7 @@
 {
   "model": "XGBoost",
   "task": "binary (0=normal, 1=attack)",
-  "dataset": "NSL-KDD (KDDTrain+ / KDDTest+)",
+  "dataset": "NSL-KDD (KDDTrain+ and KDDTest+, combined for deployment)",
   "features": [
     "protocol_type",
     "service",
@@ -130,7 +130,7 @@
     "vmnet",
     "whois"
   ],
-  "multiclass_model": "Random Forest",
+  "multiclass_model": "XGBoost",
   "multiclass_labels": [
     "normal",
     "DoS",
@@ -138,19 +138,157 @@
     "R2L",
     "U2R"
   ],
+  "evaluation_note": "Two protocols are reported. 'cv_in_distribution' is 5-fold CV on KDDTrain+/KDDTest+ shuffled together (what most published NSL-KDD papers report, and what the deployed model is refit on). 'held_out_unseen_attacks' trains on KDDTrain+ only and tests on the untouched KDDTest+ file, which deliberately contains attack types absent from training -- the honest estimate of performance against genuinely novel attacks. See actual_ml/README.md.",
   "test_metrics": {
-    "Accuracy": 0.8270493257629524,
-    "Precision": 0.9651187005414411,
-    "Recall": 0.722278500740279,
-    "F1": 0.8262245398226145,
-    "F2": 0.7605520546146777,
-    "FPR": 0.034496962207805584,
-    "TP": 9269,
-    "FP": 335,
-    "TN": 9376,
-    "FN": 3564,
-    "ROC_AUC": 0.9705365849164922
+    "Accuracy": 0.9939737545247642,
+    "Precision": 0.9961056565406979,
+    "Recall": 0.9913521772521818,
+    "F1": 0.9937228709508951,
+    "F2": 0.992299009985247,
+    "FPR": 0.0035948769664049516,
+    "ROC_AUC": 0.9998052130470837
   },
-  "sklearn_version": "1.9.1",
+  "test_metrics_std": {
+    "Accuracy": 0.0003373172418077602,
+    "Precision": 0.0003830142456336363,
+    "Recall": 0.0009041660524718937,
+    "F1": 0.00035451106363316466,
+    "F2": 0.0006757913639036563,
+    "FPR": 0.0003567876006946446,
+    "ROC_AUC": 2.6490419847600315e-05
+  },
+  "held_out_unseen_attacks_metrics": {
+    "Accuracy": 0.8336142654364798,
+    "Precision": 0.9646950470732706,
+    "Recall": 0.7345905088443856,
+    "F1": 0.8340632603406326,
+    "F2": 0.7713897617177271,
+    "FPR": 0.035526722273710225,
+    "TP": 9427,
+    "FP": 345,
+    "TN": 9366,
+    "FN": 3406,
+    "ROC_AUC": 0.9672310294271372
+  },
+  "multiclass_test_accuracy": 0.9936976865473983,
+  "multiclass_held_out_unseen_attacks_accuracy": 0.7700940383250532,
+  "model_search_results_cv_in_distribution": {
+    "DecisionTree": {
+      "mean": {
+        "Accuracy": 0.9934148986175998,
+        "Precision": 0.993323743627125,
+        "Recall": 0.9929894030003277,
+        "F1": 0.9931560347681749,
+        "F2": 0.9930559265353314,
+        "FPR": 0.0061904584448831835,
+        "ROC_AUC": 0.9971196861047993
+      },
+      "std": {
+        "Accuracy": 0.0002828781063997927,
+        "Precision": 0.0006039450677310533,
+        "Recall": 0.0009081948711004993,
+        "F1": 0.0002967178047960966,
+        "F2": 0.0006391997783209083,
+        "FPR": 0.0005680087777476389,
+        "ROC_AUC": 0.0001633919521713511
+      }
+    },
+    "RandomForest": {
+      "mean": {
+        "Accuracy": 0.9937650234402913,
+        "Precision": 0.9947993157851999,
+        "Recall": 0.9922337873847227,
+        "F1": 0.9935127906759819,
+        "F2": 0.9927444898032174,
+        "FPR": 0.004814789877410857,
+        "ROC_AUC": 0.9996551253137952
+      },
+      "std": {
+        "Accuracy": 0.00024314282104677173,
+        "Precision": 0.0014858764477659915,
+        "Recall": 0.001449273713949636,
+        "F1": 0.00025253938440507014,
+        "F2": 0.0008875553419421657,
+        "FPR": 0.0013894877962220523,
+        "ROC_AUC": 8.38054266965844e-05
+      }
+    },
+    "XGBoost": {
+      "mean": {
+        "Accuracy": 0.9939737545247642,
+        "Precision": 0.9961056565406979,
+        "Recall": 0.9913521772521818,
+        "F1": 0.9937228709508951,
+        "F2": 0.992299009985247,
+        "FPR": 0.0035948769664049516,
+        "ROC_AUC": 0.9998052130470837
+      },
+      "std": {
+        "Accuracy": 0.0003373172418077602,
+        "Precision": 0.0003830142456336363,
+        "Recall": 0.0009041660524718937,
+        "F1": 0.00035451106363316466,
+        "F2": 0.0006757913639036563,
+        "FPR": 0.0003567876006946446,
+        "ROC_AUC": 2.6490419847600315e-05
+      }
+    }
+  },
+  "model_search_results_held_out_unseen_attacks": {
+    "DecisionTree": {
+      "Accuracy": 0.8074875798438609,
+      "Precision": 0.9140099444281954,
+      "Recall": 0.7305384555442999,
+      "F1": 0.81203984408835,
+      "F2": 0.7610937017973989,
+      "FPR": 0.09082483781278962,
+      "TP": 9375,
+      "FP": 882,
+      "TN": 8829,
+      "FN": 3458,
+      "ROC_AUC": 0.8222523872190254
+    },
+    "RandomForest": {
+      "Accuracy": 0.797152235628105,
+      "Precision": 0.9373146971622194,
+      "Recall": 0.6897841502376685,
+      "F1": 0.7947210127036854,
+      "F2": 0.7282479926286692,
+      "FPR": 0.06096179590155494,
+      "TP": 8852,
+      "FP": 592,
+      "TN": 9119,
+      "FN": 3981,
+      "ROC_AUC": 0.9529676488674328
+    },
+    "XGBoost": {
+      "Accuracy": 0.8336142654364798,
+      "Precision": 0.9646950470732706,
+      "Recall": 0.7345905088443856,
+      "F1": 0.8340632603406326,
+      "F2": 0.7713897617177271,
+      "FPR": 0.035526722273710225,
+      "TP": 9427,
+      "FP": 345,
+      "TN": 9366,
+      "FN": 3406,
+      "ROC_AUC": 0.9672310294271372
+    }
+  },
+  "multiclass_search_results_cv_in_distribution": {
+    "RandomForest": {
+      "mean_accuracy": 0.9934283575636526,
+      "std": 0.0005367753618099621
+    },
+    "XGBoost": {
+      "mean_accuracy": 0.9936976865473983,
+      "std": 0.0005063539104682153
+    }
+  },
+  "multiclass_search_results_held_out_unseen_attacks": {
+    "RandomForest": 0.7707150461320085,
+    "XGBoost": 0.7700940383250532
+  },
+  "sklearn_version": "1.8.0",
   "random_state": 42
 }

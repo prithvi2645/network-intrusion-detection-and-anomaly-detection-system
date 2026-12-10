@@ -5,12 +5,17 @@
   ... --detector rule|ml|both   (default both; ml uses actual_ml/models)
   ... --record-metrics   also write logs/tuning_metrics.csv (one row per source
                          per non-overlapping window) for `alerts/logger.py tune`
+
+In --detector both, the ML detector also checks the rule engine's live per-source
+window: a borderline ML call its own multiclass step would otherwise drop is kept
+(and named) when the rule engine independently matches an attack for that source
+right now. See ml_detector.py's module docstring.
 """
 from __future__ import annotations
 
 import argparse
 
-from alerts.logger import AlertLogger, MetricsRecorder
+from alerts.logger import AlertLogger, MetricsRecorder, resolve_attacks
 from capture.sniffer import read_pcap, start_capture
 from config import DEFAULT_CONFIG
 from rules import RuleBasedDetector
@@ -35,11 +40,26 @@ def main(argv=None) -> int:
         p.error("give exactly one of --pcap-in or --iface")
 
     det = RuleBasedDetector(a.window)
+    use_rules = a.detector in ("rule", "both")
+
+    def corroborate(source_ip):
+        """Current rule-engine window match for this source, or None.
+
+        Lets the ML detector keep a borderline call its own multiclass model
+        would otherwise drop, when the rule engine's independent live window
+        for the same source matches an attack pattern right now. Runs even in
+        --detector ml mode, since the window is cheap to keep and only its
+        logging (not its upkeep) is gated by use_rules.
+        """
+        stats = det.tracker.get_stats(source_ip)
+        hits = resolve_attacks(stats, det.thresholds)
+        return hits[0] if hits else None
+
     ml = None
     if a.detector in ("ml", "both"):
         from ml_detector import MLDetector
-        ml = MLDetector(prob_threshold=a.ml_threshold, report_unclassified=a.ml_unclassified)
-    use_rules = a.detector in ("rule", "both")
+        ml = MLDetector(prob_threshold=a.ml_threshold, report_unclassified=a.ml_unclassified,
+                         corroborate=corroborate)
     log = AlertLogger(*([a.alerts_path] if a.alerts_path else []), cooldown_sec=0)  # the detector already applies its cooldown
     rec_m = MetricsRecorder() if a.record_metrics else None
     next_cut = [None]
@@ -49,11 +69,14 @@ def main(argv=None) -> int:
             log.log_alert(al["source_ip"], al["attack_type"], "ml", now=al["timestamp"])
 
     def handle(rec):
+        # Always run the rule engine so its window is current for `corroborate`,
+        # even in --detector ml mode; only its own alerts are gated by use_rules.
+        rule_alerts = det.process_record(rec)
         if ml:
             log_ml(ml.process_record(rec))
         if not use_rules:
             return
-        for al in det.process_record(rec):
+        for al in rule_alerts:
             log.log_alert(al["source_ip"], al["attack_type"], "rule",
                           al["observed_value"], al["threshold"], a.window,
                           now=al["timestamp"])

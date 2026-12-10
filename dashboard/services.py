@@ -503,6 +503,25 @@ def model_comparison(path: str = MODEL_FILE) -> dict:
     return cached("models", [path], compute)
 
 
+SWEEP_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "threshold_sweep.json")
+
+
+def threshold_sweep(path: str = SWEEP_FILE) -> dict:
+    """Decision-threshold tradeoff curve (actual_ml/threshold_sweep.py). Read-only;
+    unreadable/missing file -> available False. Never changes the running detector."""
+    def compute():
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            if not data.get("points"):
+                raise ValueError("no threshold points in file")
+            data["available"] = True
+            return data
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            return {"available": False, "reason": f"threshold sweep unreadable: {e}"}
+    return cached("threshold_sweep", [path], compute)
+
+
 # ---------------------------------------------------------------------------
 # Health
 # ---------------------------------------------------------------------------
