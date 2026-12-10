@@ -34,6 +34,36 @@ from config import DEFAULT_CONFIG
 
 MODEL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "actual_ml", "models")
 DEFAULT_PROB_THRESHOLD = 0.5
+# Written by the dashboard's "Apply to detector" button, next to the alert log.
+THRESHOLD_FILENAME = "ml_threshold.json"
+
+
+def threshold_file(alerts_path: str) -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(alerts_path)), THRESHOLD_FILENAME)
+
+
+def valid_threshold(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value < 1
+
+
+def load_threshold(path: str) -> float:
+    """Saved decision threshold, or the default if the file is missing or invalid."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            value = json.load(fh)["threshold"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return DEFAULT_PROB_THRESHOLD
+    return float(value) if valid_threshold(value) else DEFAULT_PROB_THRESHOLD
+
+
+def save_threshold(path: str, value: float) -> None:
+    if not valid_threshold(value):
+        raise ValueError("threshold must be a number between 0 and 1")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"threshold": float(value)}, fh)
+    os.replace(tmp, path)      # atomic: a running detector never reads a half-written file
 
 # Dashboard attack type for a flagged flow. The multiclass label (DoS/Probe/R2L/U2R)
 # does not map cleanly onto the rule engine's types (a SYN scan often looks like DoS to
@@ -64,7 +94,8 @@ class MLDetector:
                  prob_threshold: float = DEFAULT_PROB_THRESHOLD,
                  cooldown_seconds: float = 10.0,
                  report_unclassified: bool = False,
-                 corroborate: Optional[Callable[[str], Optional[str]]] = None) -> None:
+                 corroborate: Optional[Callable[[str], Optional[str]]] = None,
+                 threshold_path: Optional[str] = None) -> None:
         try:
             import joblib
             import pandas as pd
@@ -79,6 +110,11 @@ class MLDetector:
         mc = os.path.join(model_dir, "ids_multiclass_model.joblib")
         self.multiclass = joblib.load(mc) if os.path.exists(mc) else None
         self.prob_threshold = prob_threshold
+        # If set, the threshold is re-read from this file while running, so a change
+        # made in the dashboard applies without restarting (overrides prob_threshold).
+        self.threshold_path = threshold_path
+        if threshold_path:
+            self.prob_threshold = load_threshold(threshold_path)
         # Flows the model flags but that match none of port_scan / syn_flood / icmp_flood
         # are "ml_anomaly". They are noisy on loopback (the sensor also sees the dashboard's
         # own traffic and kernel replies), so they are dropped unless asked for.
@@ -134,6 +170,8 @@ class MLDetector:
                 kept.append(flow)
         if not rows:
             return []
+        if self.threshold_path:
+            self.prob_threshold = load_threshold(self.threshold_path)
         df = self._pd.DataFrame(rows)[self.features]
         probs = self.binary.predict_proba(df)[:, 1]
         hits = [i for i, p in enumerate(probs) if p >= self.prob_threshold]

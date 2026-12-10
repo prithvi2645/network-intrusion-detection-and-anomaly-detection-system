@@ -120,3 +120,14 @@ def test_rule_engine_corroboration_rescues_a_borderline_call(detector):
     dropped = detector()  # no corroborate hook: same borderline call stays dropped
     dropped.binary, dropped.multiclass = BorderlineBinary(), DisagreeingMulticlass()
     assert _run(dropped, packets) == []
+
+
+def test_running_detector_picks_up_a_saved_threshold(detector, tmp_path):
+    from ml_detector import save_threshold
+
+    path = str(tmp_path / "ml_threshold.json")
+    det = detector(threshold_path=path)
+    assert det.prob_threshold == 0.5            # no file yet: default
+    save_threshold(path, 0.1)                   # changed while the detector is running
+    _run(det, [pkt(i * .005, sport=1024 + i, flags="S", length=60) for i in range(5)])
+    assert det.prob_threshold == 0.1

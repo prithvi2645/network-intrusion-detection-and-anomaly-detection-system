@@ -53,9 +53,10 @@ ML call (multiclass says "normal", binary probability between 0.5 and 0.9) that 
 is kept — and correctly named — when the rule engine independently matches an attack for that source right
 now. See `ml_detector.py`'s module docstring and `docs/PROJECT_DETAILS.md` §4.3.
 
-## Dashboard (read-only)
-A monitoring and analysis web UI. It only **reads** the IDS log files; it never writes to
-`logs/alerts.csv`, never changes thresholds and never sends or scans traffic.
+## Dashboard
+A monitoring and analysis web UI. It never writes to `logs/alerts.csv` or the rule thresholds and never sends
+or scans traffic. The one detector setting it can change is the ML decision threshold (Models page).
+It has no login, so keep it on the default `127.0.0.1`.
 
 ```bash
 pip install -r requirements.txt
@@ -77,9 +78,10 @@ All assets (including Chart.js 4.4.1 in `dashboard/static/vendor/`) are local; n
 - **Evaluation**: per-run DETECTED / MISSED from `alerts.logger.evaluate_alerts`, false alarms, median delay,
   current thresholds, and strip plots of tuning counters per label with the threshold line.
 - **Models**: ML model comparison (`actual_ml/README.md`'s two evaluation protocols, side by side) and a
-  **threshold explorer** — a slider over 26 measured points (`actual_ml/threshold_sweep.py`) showing the real
-  accuracy/precision/recall/false-positive-rate at each decision threshold. Exploration only: it never changes
-  the running detector's `--ml-threshold`.
+  **detection threshold** control — a slider over 26 measured points (`actual_ml/threshold_sweep.py`) showing the
+  accuracy/precision/recall/false-positive-rate at each one. **Apply to detector** saves the value to
+  `logs/ml_threshold.json`; a running `main.py` picks it up without a restart, unless it was started with
+  `--ml-threshold`.
 
 ### Files read
 `logs/alerts.csv`, `logs/thresholds.json`, `logs/labels.csv`, `logs/tuning_metrics.csv`, optional `logs/traffic_stats.csv`.

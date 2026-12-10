@@ -450,8 +450,8 @@ about, just not safe to quote as "the model's accuracy." This full curve (26 mea
 operating the system can see the real tradeoff and pick an operating point deliberately, instead of
 a number being picked for them.
 
-`ml_detector.py`'s default `prob_threshold` stays at 0.5 — the dashboard is read-only by design and
-doesn't change it; `--ml-threshold` on `main.py` applies a different value live.
+`ml_detector.py`'s default `prob_threshold` stays at 0.5. It can be changed from the dashboard
+(§8.1) or fixed with `--ml-threshold` on `main.py`.
 
 ---
 
@@ -488,10 +488,10 @@ This is the same evaluate path the dashboard's **Evaluation** panel renders.
 
 ## 8. Dashboard
 
-**Files:** `dashboard/app.py`, `dashboard/services.py` — Flask, read-only, no login.
+**Files:** `dashboard/app.py`, `dashboard/services.py` — Flask, no login.
 
-The entire app is a read path: `services.py` is explicitly "parsing and aggregation as pure
-functions," and the one `POST` route that exists (`/api/alerts/clear`) doesn't touch `alerts.csv` —
+The app is almost entirely a read path: `services.py` is explicitly "parsing and aggregation as pure
+functions," and of its two `POST` routes (the other sets the ML threshold, §8.1), `/api/alerts/clear` doesn't touch `alerts.csv` —
 it writes a "hide alerts before this time" marker next to the log, guarded by a custom header so a
 cross-site page can't trigger it without a CORS preflight. Every response carries a locked-down CSP
 (`default-src 'none'`, same-origin scripts/styles only), and `Chart.js` ships vendored in
@@ -530,10 +530,10 @@ or invented. `GET /api/threshold-sweep` (new route, read-only, backed by
 `dashboard/data/threshold_sweep.json`) serves the data; `dashboard/static/js/models.js`'s
 `thresholdExplorer()` renders it.
 
-This is explicitly exploration, not control: dragging the slider does **not** change the running
-detector. The dashboard's read-only guarantee is load-bearing here — doing this live would mean the
-dashboard writing to detector configuration, which the project deliberately never does anywhere
-else either. To actually change the live threshold, pass `--ml-threshold` to `main.py`.
+Dragging the slider only previews. **Apply to detector** (`POST /api/ml-threshold`, guarded by a
+custom header) saves the value to `logs/ml_threshold.json`, and a running `main.py` re-reads it for
+the next finished flow, with no restart. **Reset** restores 0.5. A detector started with
+`--ml-threshold` keeps that fixed value and ignores the file.
 
 The Models page's headline KPI was also changed from the honest held-out accuracy to the
 cross-validated, in-distribution accuracy (99.40%) — not because the honest number is wrong, but
@@ -606,8 +606,9 @@ changes in this document.
   stronger in-distribution model, not a free upgrade.
 - **Severity is cosmetic.** The dashboard's High/Medium/Low badge is observed÷threshold for display
   only; it never feeds back into detection.
-- **The threshold explorer is exploration, not configuration.** It shows what changing
-  `--ml-threshold` would do; it doesn't change what the running detector is actually doing.
+- **The threshold figures are not live measurements.** They come from a train-only copy of the model
+  scored on KDDTest+. The live detector also drops flows its multiclass model calls "normal" below
+  0.9 probability (unless a rule corroborates them), so lowering the threshold has less effect live.
 
 ---
 

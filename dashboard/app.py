@@ -1,7 +1,9 @@
 """IDS dashboard (Flask). Run:  python -m dashboard.app [--demo]
 
-This app only READS the IDS log files. It never writes to alerts.csv, never
-changes thresholds (the 'Clear alerts' button only saves a hide-before time next to the log), and never sends or scans network traffic.
+This app reads the IDS log files and never writes to alerts.csv or the rule
+thresholds. It writes only two small files next to the log: the 'Clear alerts'
+hide-before time and the ML decision threshold ('Apply to detector' on the Models
+page). It never sends or scans network traffic.
 """
 from __future__ import annotations
 
@@ -11,6 +13,7 @@ import time
 
 from flask import Flask, Response, jsonify, render_template, request
 
+import ml_detector as mld
 from dashboard import services as sv
 
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
@@ -114,6 +117,26 @@ def create_app(paths: sv.Paths, demo: bool = False, refresh_seconds: float = 3.0
     def api_threshold_sweep():
         return jsonify(sv.threshold_sweep())
 
+    def ml_threshold_state():
+        return jsonify({"threshold": mld.load_threshold(mld.threshold_file(paths.alerts)),
+                        "default": mld.DEFAULT_PROB_THRESHOLD})
+
+    @app.get("/api/ml-threshold")
+    def api_ml_threshold():
+        return ml_threshold_state()
+
+    @app.post("/api/ml-threshold")
+    def api_set_ml_threshold():
+        # Same custom-header guard as 'clear alerts'.
+        if request.headers.get("X-IDS-Action") != "set-ml-threshold":
+            return jsonify({"error": "forbidden"}), 403
+        body = request.get_json(silent=True)
+        value = body.get("threshold") if isinstance(body, dict) else None
+        if not mld.valid_threshold(value):
+            return jsonify({"error": "threshold must be a number between 0 and 1"}), 400
+        mld.save_threshold(mld.threshold_file(paths.alerts), value)
+        return ml_threshold_state()
+
     @app.get("/api/tuning")
     def api_tuning():
         return jsonify(sv.tuning(paths))
@@ -141,7 +164,7 @@ def create_app(paths: sv.Paths, demo: bool = False, refresh_seconds: float = 3.0
 def build_parser() -> argparse.ArgumentParser:
     env = os.environ.get
     d = sv.Paths()
-    p = argparse.ArgumentParser(description="Read-only IDS dashboard")
+    p = argparse.ArgumentParser(description="IDS dashboard")
     p.add_argument("--alerts-path", default=env("IDS_ALERTS_PATH", d.alerts))
     p.add_argument("--thresholds-path", default=env("IDS_THRESHOLDS_PATH", d.thresholds))
     p.add_argument("--labels-path", default=env("IDS_LABELS_PATH", d.labels))
@@ -163,7 +186,7 @@ def main(argv=None) -> int:
     else:
         paths = sv.Paths(a.alerts_path, a.thresholds_path, a.labels_path, a.metrics_path, a.stats_path)
     app = create_app(paths, demo=a.demo, refresh_seconds=max(1.0, a.refresh_seconds))
-    print(f"Dashboard on http://{a.host}:{a.port}  (read-only)")
+    print(f"Dashboard on http://{a.host}:{a.port}")
     app.run(host=a.host, port=a.port, debug=False, threaded=True)
     return 0
 

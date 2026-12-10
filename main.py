@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import argparse
 
-from alerts.logger import AlertLogger, MetricsRecorder, resolve_attacks
+from alerts.logger import ALERT_LOG, AlertLogger, MetricsRecorder, resolve_attacks
 from capture.sniffer import read_pcap, start_capture
 from config import DEFAULT_CONFIG
 from rules import RuleBasedDetector
@@ -31,8 +31,9 @@ def main(argv=None) -> int:
     p.add_argument("--record-metrics", action="store_true")
     p.add_argument("--alerts-path", help="alert CSV to append to (default logs/alerts.csv)")
     p.add_argument("--detector", choices=("rule", "ml", "both"), default="both")
-    p.add_argument("--ml-threshold", type=float, default=0.5,
-                   help="attack probability needed for an ML alert (default 0.5)")
+    p.add_argument("--ml-threshold", type=float,
+                   help="fix the attack probability needed for an ML alert; if omitted, the "
+                   "value applied in the dashboard is used (default 0.5)")
     p.add_argument("--ml-unclassified", action="store_true",
                    help="also log ML alerts that match no known attack type (ml_anomaly)")
     a = p.parse_args(argv)
@@ -57,9 +58,13 @@ def main(argv=None) -> int:
 
     ml = None
     if a.detector in ("ml", "both"):
-        from ml_detector import MLDetector
-        ml = MLDetector(prob_threshold=a.ml_threshold, report_unclassified=a.ml_unclassified,
-                         corroborate=corroborate)
+        from ml_detector import DEFAULT_PROB_THRESHOLD, MLDetector, threshold_file
+        fixed = a.ml_threshold is not None
+        ml = MLDetector(prob_threshold=a.ml_threshold if fixed else DEFAULT_PROB_THRESHOLD,
+                        threshold_path=None if fixed else threshold_file(a.alerts_path or ALERT_LOG),
+                        report_unclassified=a.ml_unclassified, corroborate=corroborate)
+        print(f"ML threshold: {ml.prob_threshold} "
+              f"({'fixed by --ml-threshold' if fixed else 'changeable from the dashboard'})")
     log = AlertLogger(*([a.alerts_path] if a.alerts_path else []), cooldown_sec=0)  # the detector already applies its cooldown
     rec_m = MetricsRecorder() if a.record_metrics else None
     next_cut = [None]

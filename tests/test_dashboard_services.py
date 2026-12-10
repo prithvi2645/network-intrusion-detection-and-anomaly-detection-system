@@ -227,3 +227,14 @@ def test_clear_alerts_hides_but_keeps_log(demo):
     assert c.post("/api/alerts/clear", headers={"X-IDS-Action": "clear-alerts"}).status_code == 200
     assert c.get("/api/alerts?limit=5").get_json()["total"] == 0
     assert open(demo.alerts, "rb").read() == before                  # log untouched
+
+
+def test_ml_threshold_can_be_changed(demo):
+    c = create_app(demo, demo=True).test_client()
+    ok = {"X-IDS-Action": "set-ml-threshold"}
+    assert c.get("/api/ml-threshold").get_json()["threshold"] == 0.5
+    assert c.post("/api/ml-threshold", json={"threshold": 0.1}).status_code == 403
+    for bad in (0, 1, -0.2, "0.1", True, None):
+        assert c.post("/api/ml-threshold", json={"threshold": bad}, headers=ok).status_code == 400
+    assert c.post("/api/ml-threshold", json={"threshold": 0.1}, headers=ok).status_code == 200
+    assert c.get("/api/ml-threshold").get_json()["threshold"] == 0.1

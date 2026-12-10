@@ -49,39 +49,66 @@
   // Interactive threshold explorer: every number shown comes straight from a
   // measured point in threshold_sweep.json (actual_ml/threshold_sweep.py). The
   // slider snaps to those exact points -- nothing here is interpolated or
-  // invented. Purely a read-only "what if" view: dragging it does not change
-  // the running detector's --ml-threshold.
-  function thresholdExplorer(sweep) {
+  // invented. Dragging only previews; "Apply to detector" saves the value, which
+  // a running main.py picks up (unless it was started with --ml-threshold).
+  function thresholdExplorer(sweep, current) {
     if (!sweep || !sweep.available || !sweep.points || !sweep.points.length) return null;
     const points = sweep.points;
-    const defaultIdx = Math.max(0, points.findIndex((p) => p.threshold === sweep.default_threshold));
+    let applied = current.threshold;
+    // start on the measured point closest to the value in use
+    const startIdx = points.reduce((best, p, i) => (Math.abs(p.threshold - applied) < Math.abs(points[best].threshold - applied) ? i : best), 0);
+    let idx = startIdx;
+    const fmtThr = (t) => (t < 0.01 ? t.toFixed(4) : t.toFixed(3));
 
     const thrValue = h("span", { class: "thr-value mono" });
     const mk = () => h("span", { class: "thr-stat-value mono" });
     const accEl = mk(), recEl = mk(), precEl = mk(), fprEl = mk();
 
+    const inUse = h("span", { class: "badge selected" });
+    const status = h("span", { class: "thr-status", role: "status" });
+    const apply = h("button", { type: "button", class: "btn", text: "Apply to detector", on: { click: () => save(points[idx].threshold) } });
+    const reset = h("button", { type: "button", class: "btn", text: "Reset to " + current.default, on: { click: () => save(current.default) } });
+    const sync = () => {
+      inUse.textContent = "In use: " + fmtThr(applied);
+      apply.disabled = points[idx].threshold === applied;
+      reset.disabled = applied === current.default;
+    };
+    async function save(value) {
+      apply.disabled = reset.disabled = true;
+      try {
+        applied = (await IDS.api.post("/api/ml-threshold", "set-ml-threshold", { threshold: value })).threshold;
+        current.threshold = applied;
+        status.textContent = "Saved. The detector uses " + fmtThr(applied) + " from the next finished flow.";
+      } catch (e) {
+        status.textContent = "Could not save: " + e.message;
+      }
+      sync();
+    }
+
     const update = (i) => {
+      idx = i;
       const p = points[i];
-      thrValue.textContent = p.threshold < 0.01 ? p.threshold.toFixed(4) : p.threshold.toFixed(3);
+      thrValue.textContent = fmtThr(p.threshold);
+      status.textContent = "";
+      sync();
       accEl.textContent = pct(p.accuracy);
       recEl.textContent = pct(p.recall);
       precEl.textContent = pct(p.precision);
       fprEl.textContent = pct(p.fpr);
     };
-    update(defaultIdx);
+    update(startIdx);
 
     const slider = h("input", {
-      type: "range", class: "thr-slider", min: 0, max: points.length - 1, step: 1, value: defaultIdx,
-      "aria-label": "Decision threshold to explore (does not change the running detector)",
+      type: "range", class: "thr-slider", min: 0, max: points.length - 1, step: 1, value: startIdx,
+      "aria-label": "ML decision threshold",
       on: { input: (e) => update(Number(e.target.value)) },
     });
 
     const stat = (label, el, tip) => h("div", { class: "thr-stat" },
       h("span", { class: "thr-stat-label" }, label, tip ? IDS.info(tip, label) : null), el);
 
-    return h("section", { class: "card", "aria-label": "Threshold explorer" },
-      h("header", {}, h("h2", { text: "Threshold explorer" }),
-        h("span", { class: "badge", text: "Read-only -- doesn't change the detector" })),
+    return h("section", { class: "card", "aria-label": "Detection threshold" },
+      h("header", {}, h("h2", { text: "Detection threshold" }), inUse),
       h("p", { class: "chart-caption", text: sweep.note }),
       h("div", { class: "thr-row" },
         h("span", { class: "thr-end", text: "0.002 (aggressive)" }),
@@ -93,10 +120,11 @@
         stat("Recall", recEl, "Share of real attacks in KDDTest+'s held-out attack types caught at this threshold."),
         stat("Precision", precEl, "Share of flagged flows that really were attacks at this threshold."),
         stat("False-positive rate", fprEl, "Share of normal traffic wrongly flagged at this threshold.")),
-      h("p", { class: "sect-note", text: "Lowering the threshold trades false alarms for catching more attacks. main.py --ml-threshold applies a chosen value to the live detector; raising it here is exploration only." }));
+      h("div", { class: "thr-actions" }, apply, reset, status),
+      h("p", { class: "sect-note", text: "Lowering the threshold trades false alarms for catching more attacks. The figures are measured on the test dataset; live results will differ, because the detector also drops some low-confidence flows that its second model calls normal. A detector started with --ml-threshold ignores this setting." }));
   }
 
-  function render(d, sweep) {
+  function render(d, sweep, current) {
     const root = $("#models-root"); clear(root);
     Object.keys(IDS.charts).forEach((k) => { IDS.charts[k].destroy(); delete IDS.charts[k]; });
     if (!d.available) { root.append(IDS.empty("Model results unavailable", d.reason || "")); return; }
@@ -123,7 +151,7 @@
         kpi("Recall", "Of the real attacks in KDDTest+'s held-out attack types, the share the model caught.", pct(sel.recall), "The remainder were missed."),
         kpi("Speed per flow", "Average time to classify one flow.", IDS.dec(sel.inference_ms, 3) + " ms", "Suitable for real-time capture.")));
 
-    const explorer = thresholdExplorer(sweep);
+    const explorer = thresholdExplorer(sweep, current);
     if (explorer) root.append(explorer);
 
     // 2. Charts
@@ -190,8 +218,8 @@
 
   IDS.onRefresh(async () => {
     if (!loaded) {
-      const [d, sweep] = await Promise.all([IDS.api.get("/api/models"), IDS.api.get("/api/threshold-sweep")]);
-      render(d, sweep);
+      const [d, sweep, current] = await Promise.all([IDS.api.get("/api/models"), IDS.api.get("/api/threshold-sweep"), IDS.api.get("/api/ml-threshold")]);
+      render(d, sweep, current);
       loaded = true;
     }
   });
