@@ -9,7 +9,7 @@
     range: q.get("range") || "all", sort: q.get("sort") || "time", order: q.get("order") || "desc",
     offset: parseInt(q.get("offset") || "0", 10) || 0,
   };
-  let seenMaxId = null, lastRows = [], opener = null, loading = false, again = false;
+  let fresh = IDS.freshness(), freshKey = null, lastRows = [], opener = null, loading = false, again = false;
   const NAMES = { type: "Type", detector: "Detector", ip: "Source IP", range: "Range" };
   const RANGE = { "5m": "Last 5 min", "15m": "Last 15 min", "1h": "Last hour" };
   const DET = { rule: "Rule-based", ml: "ML" };
@@ -50,13 +50,13 @@
     const body = $("#alerts-body"); clear(body);
     lastRows = data.alerts;
     data.alerts.forEach((a) => {
-      const isNew = seenMaxId !== null && a.id > seenMaxId;
+      const isNew = fresh.isNew(a);
       const btn = h("button", { class: "row-btn", type: "button", "aria-label": "Open details for the alert at " + a.time + " from " + a.source_ip, text: a.time });
       btn.addEventListener("click", (e) => { e.stopPropagation(); openDrawer(a, btn); });
       const tr = h("tr", { class: "clickable" + (isNew ? " row-new" : "") },
-        h("td", {}, btn, isNew ? h("span", { class: "badge new", text: " New" }) : null),
+        h("td", {}, btn),
         h("td", {}, h("span", { class: "mono", text: a.source_ip })),
-        h("td", {}, IDS.attackBadge(a.attack_type)), h("td", {}, IDS.detBadge(a.detector)),
+        h("td", {}, h("span", { class: "with-new" }, IDS.attackBadge(a.attack_type), isNew ? IDS.newBadge() : null)), h("td", {}, IDS.detBadge(a.detector)),
         h("td", {}, ratioCell(a)), h("td", {}, IDS.sevBadge(a.severity)));
       tr.addEventListener("click", () => openDrawer(a, btn));
       body.append(tr);
@@ -80,8 +80,10 @@
     try {
       const data = await IDS.api.get("/api/alerts", params({ limit: PAGE, offset: state.offset, range: state.range }));
       if (state.offset >= data.total && state.offset > 0) { state.offset = 0; again = true; return; }
+      const key = JSON.stringify([state.type, state.detector, state.ip, state.range, state.offset, state.sort, state.order]);
+      if (key !== freshKey) { fresh = IDS.freshness(); freshKey = key; }   // new view: nothing on it is "new" yet
+      fresh.observe(data.alerts);
       render(data);
-      if (data.latest_id !== null && data.latest_id !== undefined) seenMaxId = Math.max(seenMaxId === null ? -1 : seenMaxId, data.latest_id);
       IDS.clearError();
     } catch (e) {
       IDS.showError("Couldn't load alerts. " + e.message, () => load());

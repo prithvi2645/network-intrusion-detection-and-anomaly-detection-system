@@ -90,6 +90,7 @@ main { padding: 0 var(--s2) var(--s4); max-width: 1440px; margin: 0 auto; }
 .badge.sev-Medium { border-color: #b7791f; background: rgba(214,158,46,.16); font-weight: 600; }
 .badge.sev-High { border-color: var(--accent); background: var(--accent-bg); font-weight: 700; }
 .badge.sev-Critical { border-color: var(--accent); background: var(--accent); color: #fff; font-weight: 700; }
+.with-new { display: inline-flex; align-items: center; gap: 6px; }
 .badge.det-rule { border-style: solid; }
 .badge.det-ml { border-style: dashed; border-color: var(--c-icmp-flood); }
 tr.row-new { animation: rowflash 2.5s ease-out 1; }

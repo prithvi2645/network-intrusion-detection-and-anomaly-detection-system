@@ -16,7 +16,9 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import time
 import traceback
+from collections import Counter
 
 from alerts.logger import ALERT_LOG, AlertLogger, MetricsRecorder, resolve_attacks
 from capture.sniffer import read_pcap, start_capture
@@ -100,7 +102,22 @@ def main(argv=None) -> int:
             log.log_alert(al["source_ip"], al["attack_type"], "ml", now=al["timestamp"],
                           severity=al.get("severity"))
 
+    beat = {"t": time.monotonic(), "n": Counter()}
+
+    def heartbeat(rec):
+        """Live capture only: every 10 s say what the sensor actually saw. If you run an
+        attack and these numbers do not jump, the attack is not on the sniffed interface."""
+        beat["n"][rec.proto] += 1
+        now = time.monotonic()
+        if now - beat["t"] >= 10:
+            n = beat["n"]
+            print(f"[capture] last 10s on {a.iface}: {sum(n.values())} packets "
+                  f"(TCP={n['TCP']} UDP={n['UDP']} ICMP={n['ICMP']})", flush=True)
+            beat["t"], beat["n"] = now, Counter()
+
     def handle(rec):
+        if a.iface:
+            heartbeat(rec)
         # Always run the rule engine so its window is current for `corroborate`,
         # even in --detector ml mode; only its own alerts are gated by use_rules.
         rule_alerts = det.process_record(rec)

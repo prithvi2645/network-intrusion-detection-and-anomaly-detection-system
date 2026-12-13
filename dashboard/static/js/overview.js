@@ -86,17 +86,16 @@
   }
 
   // ---- recent alerts (rebuilt from the server on every refresh, newest first)
-  let recentSeenId = null;
+  const recentFresh = IDS.freshness();
   function renderRecent(d) {
     const box = $("#recent"); clear(box);
     if (!d.alerts.length) { box.append(IDS.empty("No alerts yet", "Start the IDS and run a test, or use --demo.")); return; }
     const head = ["Time", "Source IP", "Attack type", "Detector", "Severity"];
-    const rows = d.alerts.map((a) => [a.time, h("span", { class: "mono", text: a.source_ip }), IDS.attackBadge(a.attack_type), IDS.detBadge(a.detector), IDS.sevBadge(a.severity)]);
+    recentFresh.observe(d.alerts);
+    const rows = d.alerts.map((a) => [a.time, h("span", { class: "mono", text: a.source_ip }),
+      h("span", { class: "with-new" }, IDS.attackBadge(a.attack_type), recentFresh.isNew(a) ? IDS.newBadge() : null), IDS.detBadge(a.detector), IDS.sevBadge(a.severity)]);
     const table = IDS.table(head, rows, { caption: "Most recent alerts, newest first, host local time" });
-    // Rows written since the previous refresh get a brief highlight; nothing to click.
-    const trs = table.querySelectorAll("tbody tr");
-    d.alerts.forEach((a, i) => { if (recentSeenId !== null && a.id > recentSeenId) trs[i].classList.add("row-new"); });
-    recentSeenId = d.latest_id;
+    table.querySelectorAll("tbody tr").forEach((tr, i) => { if (recentFresh.isNew(d.alerts[i])) tr.classList.add("row-new"); });
     box.append(h("div", { class: "table-wrap" }, table));
   }
 

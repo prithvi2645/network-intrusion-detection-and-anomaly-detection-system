@@ -64,6 +64,16 @@ window.IDS = window.IDS || {};
   const SEV_ICON = { Critical: "✖", High: "⚠", Medium: "◐", Low: "○", Unrated: "?" };
   IDS.sevBadge = (sev) => h("span", { class: "badge sev-" + sev },
     h("span", { "aria-hidden": "true", text: SEV_ICON[sev] || "?" }), sev);
+  // "New" tracking: alerts present when the page first loaded are not new; any alert that
+  // shows up afterwards keeps a "New" tag for 60 s, however many times the table is redrawn.
+  IDS.freshness = function (holdMs) {
+    const seen = new Map(); let ready = false; holdMs = holdMs || 60000;
+    return {
+      observe(list) { const now = Date.now(); list.forEach((a) => { if (!seen.has(a.id)) seen.set(a.id, ready ? now : 0); }); ready = true; },
+      isNew(a) { const t = seen.get(a.id); return !!t && Date.now() - t < holdMs; },
+    };
+  };
+  IDS.newBadge = () => h("span", { class: "badge new", text: "New" });
   IDS.detBadge = (d) => h("span", { class: "badge det-" + (d === "rule" || d === "ml" ? d : "unknown") },
     h("span", { "aria-hidden": "true", text: d === "rule" ? "§" : d === "ml" ? "∿" : "?" }),
     d === "rule" ? "Rule-based" : d === "ml" ? "ML" : d);
