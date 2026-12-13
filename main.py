@@ -79,6 +79,11 @@ def main(argv=None) -> int:
         else:
             print(f"ML threshold: {ml.prob_threshold} "
                   f"({'fixed by --ml-threshold' if fixed else 'changeable from the dashboard'})")
+    if a.iface and a.iface != "lo":
+        print(f"NOTE: sniffing '{a.iface}'. Attacks sent to 127.0.0.1 travel over 'lo' and will NOT be seen; "
+              f"target another machine's IP, or run with --iface lo. With --detector both the ML model may also "
+              f"flag ordinary browsing as port_scan; use --detector rule for clean attack tests.",
+              file=sys.stderr, flush=True)
     print(f"Detection active: {'rule ' if use_rules else ''}{'ml' if ml else ''}".rstrip(), flush=True)
     log = AlertLogger(*([a.alerts_path] if a.alerts_path else []), cooldown_sec=0)  # the detector already applies its cooldown
     rec_m = MetricsRecorder() if a.record_metrics else None
