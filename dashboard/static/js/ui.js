@@ -61,10 +61,12 @@ window.IDS = window.IDS || {};
     const a = IDS.attack(type);
     return h("span", { class: "badge" }, h("span", { class: "glyph t-" + a.key, "aria-hidden": "true", text: a.glyph }), a.label);
   };
-  const SEV_ICON = { High: "⚠", Medium: "◐", Low: "○", Unrated: "?" };
+  const SEV_ICON = { Critical: "✖", High: "⚠", Medium: "◐", Low: "○", Unrated: "?" };
   IDS.sevBadge = (sev) => h("span", { class: "badge sev-" + sev },
     h("span", { "aria-hidden": "true", text: SEV_ICON[sev] || "?" }), sev);
-  IDS.detBadge = (d) => h("span", { class: "badge" }, d === "rule" ? "Rule-based" : d === "ml" ? "ML" : d);
+  IDS.detBadge = (d) => h("span", { class: "badge det-" + (d === "rule" || d === "ml" ? d : "unknown") },
+    h("span", { "aria-hidden": "true", text: d === "rule" ? "§" : d === "ml" ? "∿" : "?" }),
+    d === "rule" ? "Rule-based" : d === "ml" ? "ML" : d);
 
   // ---- info popovers (click or focus; Esc closes)
   IDS.info = function (text, label) {

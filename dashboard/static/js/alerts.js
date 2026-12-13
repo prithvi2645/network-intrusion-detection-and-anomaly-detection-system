@@ -1,4 +1,5 @@
-// Alerts page: filters, sortable table, pagination, detail drawer, "N new alerts" pill.
+// Alerts page: filters, sortable table, pagination, detail drawer. The table refreshes
+// itself on every poll, so new alerts appear as rows without any click.
 (function () {
   const { h, $, clear } = IDS;
   const PAGE = 25;
@@ -8,12 +9,12 @@
     range: q.get("range") || "all", sort: q.get("sort") || "time", order: q.get("order") || "desc",
     offset: parseInt(q.get("offset") || "0", 10) || 0,
   };
-  let loadedTotal = null, seenLatest = null, lastRows = [], opener = null;
+  let seenMaxId = null, lastRows = [], opener = null, loading = false, again = false;
   const NAMES = { type: "Type", detector: "Detector", ip: "Source IP", range: "Range" };
   const RANGE = { "5m": "Last 5 min", "15m": "Last 15 min", "1h": "Last hour" };
   const DET = { rule: "Rule-based", ml: "ML" };
 
-  IDS.mountInfo("sev-info", "Severity is a presentation guide, not a detector output: observed value ÷ threshold. 10× or more = High, 3× or more = Medium, otherwise Low. Alerts without both numbers (for example ML alerts) are Unrated.", "severity");
+  IDS.mountInfo("sev-info", "Severity is calculated by the detection engine when the alert is raised, from how far the traffic exceeded the detection threshold and how fast it arrived (as a multiple of the threshold: under 5× Low, 5× Medium, 25× High, 100× or more Critical). ML alerts are rated from the model's confidence, capped at High. Older alerts without a stored severity fall back to observed ÷ threshold or show as Unrated.", "severity");
 
   const params = (extra) => Object.assign({ type: state.type, detector: state.detector, ip: state.ip.trim(),
     range: state.range === "all" ? "" : state.range, sort: state.sort, order: state.order }, extra || {});
@@ -49,10 +50,10 @@
     const body = $("#alerts-body"); clear(body);
     lastRows = data.alerts;
     data.alerts.forEach((a) => {
-      const isNew = seenLatest !== null && a.epoch > seenLatest;
+      const isNew = seenMaxId !== null && a.id > seenMaxId;
       const btn = h("button", { class: "row-btn", type: "button", "aria-label": "Open details for the alert at " + a.time + " from " + a.source_ip, text: a.time });
       btn.addEventListener("click", (e) => { e.stopPropagation(); openDrawer(a, btn); });
-      const tr = h("tr", { class: "clickable" },
+      const tr = h("tr", { class: "clickable" + (isNew ? " row-new" : "") },
         h("td", {}, btn, isNew ? h("span", { class: "badge new", text: " New" }) : null),
         h("td", {}, h("span", { class: "mono", text: a.source_ip })),
         h("td", {}, IDS.attackBadge(a.attack_type)), h("td", {}, IDS.detBadge(a.detector)),
@@ -72,34 +73,25 @@
     $("#prev").disabled = data.offset <= 0; $("#next").disabled = to >= data.total;
   }
 
-  async function load(userAction) {
+  async function load() {
+    if (loading) { again = true; return; }   // one request at a time; re-run once it ends
+    loading = true;
     syncControls();
     try {
       const data = await IDS.api.get("/api/alerts", params({ limit: PAGE, offset: state.offset, range: state.range }));
-      if (state.offset >= data.total && state.offset > 0) { state.offset = 0; return load(); }
+      if (state.offset >= data.total && state.offset > 0) { state.offset = 0; again = true; return; }
       render(data);
-      loadedTotal = data.total;
-      seenLatest = data.latest_epoch;
-      $("#new-live").textContent = ""; clear($("#new-live"));
+      if (data.latest_id !== null && data.latest_id !== undefined) seenMaxId = Math.max(seenMaxId === null ? -1 : seenMaxId, data.latest_id);
       IDS.clearError();
     } catch (e) {
       IDS.showError("Couldn't load alerts. " + e.message, () => load());
-    }
+    } finally { loading = false; if (again) { again = false; load(); } }
   }
 
-  // New-alert check: never reshuffles the table; offers a pill instead.
-  async function checkNew() {
-    if (loadedTotal === null) return;
-    const d = await IDS.api.get("/api/alerts", params({ limit: 1, offset: 0, range: state.range }));
-    const live = $("#new-live");
-    const n = d.total - loadedTotal;
-    if (n > 0) {
-      clear(live);
-      live.append(h("button", { class: "btn", type: "button", text: n + " new alert" + (n === 1 ? "" : "s") + ": show",
-        on: { click: () => { state.offset = 0; load(true); } } }));
-    }
-  }
-  IDS.onRefresh(checkNew);
+  // Every poll re-reads the table from the server (newest first). New alerts simply
+  // appear at the top; the whole table is replaced, never appended to, so a refresh
+  // cannot duplicate a row. Paused while the detail drawer is open so it doesn't jump.
+  IDS.onRefresh(() => { if (drawer.hidden) return load(); });
 
   // ---- controls
   const onChange = (id, key) => $(id).addEventListener("change", (e) => { state[key] = e.target.value; state.offset = 0; load(true); });

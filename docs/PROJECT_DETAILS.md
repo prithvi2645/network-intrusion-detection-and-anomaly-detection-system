@@ -141,12 +141,14 @@ counters, and checks three independent thresholds:
 
 | Attack | Metric checked | Default threshold |
 |---|---|---|
-| port_scan | distinct_dst_ports | 20 per window |
-| syn_flood | syn_count | 100 per window |
-| icmp_flood | icmp_echo_request_count | 50 per window |
+| port_scan | scan_distinct_ports (ports probed on one target host; replies such as RST/ACK or SYN/ACK never count) | 20 per window |
+| syn_flood | syn_top_target_count (pure SYNs to one host:port) | 100 per window |
+| icmp_flood | icmp_echo_request_count (echo requests only) | 50 per window |
 
-Rules fire strictly greater-than; `resolve_attacks()` applies a priority order so one burst of
-traffic doesn't double-fire as both a port scan and a SYN flood. A per-`(source, attack type)`
+Rules fire strictly greater-than and each reads only its own protocol-specific counter, so they
+cannot override one another (a scan sends one SYN per port, a flood many to one port; a source that
+does both gets both alerts). `resolve_attacks()` returns them strongest first (largest
+observed/threshold). A per-`(source, attack type)`
 cooldown (default 10s) then collapses a sustained flood into one alert per cooldown window instead
 of one per packet.
 
@@ -512,9 +514,12 @@ without needing a restart, while avoiding re-parsing unchanged files every `refr
 | **Models** | model comparison (both evaluation protocols), **threshold explorer** (new, §8.1), full results table |
 | Evaluation | detected/missed per label, tuning strip-plots with the threshold line |
 
-A presentation-only severity heuristic colors each alert — it never changes detection, only how an
-already-fired alert is drawn: **High** ≥10× threshold, **Medium** ≥3×, **Low** <3×, **Unrated** no
-threshold (ML alerts).
+Severity is calculated by the detection engine (`alerts.logger.compute_severity` / `ml_severity`) and
+stored in the `severity` column of alerts.csv; the dashboard only displays it. Score = the larger of
+volume (observed ÷ threshold) and speed (observed per second over the time the events took, ÷ the rate the
+threshold implies). **Low** <5×, **Medium** <25×, **High** <100×, **Critical** ≥100×. ML alerts are rated from the
+model's confidence above its decision threshold (Low/Medium/High, never Critical). Rows from older logs without
+the column fall back to observed ÷ threshold, or "Unrated". Old alert files are migrated automatically.
 
 ```bash
 python -m dashboard.app --demo          # sample data, no real logs touched

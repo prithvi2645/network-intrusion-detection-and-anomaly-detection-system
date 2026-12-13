@@ -25,7 +25,7 @@ BUCKET_STEPS = [10, 30, 60, 120, 300, 600, 1800, 3600, 10800, 21600, 43200, 8640
 MAX_PAGE = 100
 DEFAULT_PAGE = 25
 REQUIRED_COLUMNS = ("timestamp", "source_ip", "attack_type")
-SEVERITY_ORDER = {"High": 3, "Medium": 2, "Low": 1, "Unrated": 0}
+SEVERITY_ORDER = {"Critical": 4, "High": 3, "Medium": 2, "Low": 1, "Unrated": 0}
 
 
 @dataclass(frozen=True)
@@ -90,7 +90,11 @@ def fmt_time(epoch: Optional[float]) -> Optional[str]:
 
 
 def severity(observed, threshold):
-    """(label, ratio). Unrated when either value is missing or threshold <= 0."""
+    """LEGACY fallback (label, ratio) for rows that carry no `severity` column.
+
+    New alerts get their severity from the detection engine (alerts.logger.
+    compute_severity / ml_severity) and it is stored in the CSV; the dashboard only
+    displays it. Unrated when either value is missing or threshold <= 0."""
     if observed is None or threshold is None or threshold <= 0:
         return "Unrated", None
     ratio = observed / threshold
@@ -127,7 +131,9 @@ def parse_alerts_text(text: str) -> dict:
                 skipped += 1
                 continue
             obs, thr = to_float(r.get("observed_value")), to_float(r.get("threshold"))
-            sev, ratio = severity(obs, thr)
+            legacy, ratio = severity(obs, thr)
+            stored = (r.get("severity") or "").strip().capitalize()
+            sev = stored if stored in lg.SEVERITIES else legacy
             rows.append({
                 "epoch": epoch, "time": fmt_time(epoch), "source_ip": ip,
                 "attack_type": atype,
@@ -157,29 +163,59 @@ def cleared_marker(paths: Paths) -> str:
     return os.path.join(os.path.dirname(os.path.abspath(paths.alerts)), "alerts_cleared_at")
 
 
-def get_cleared_at(paths: Paths) -> float:
-    """Epoch of the last 'clear alerts' click, or 0. Alerts at or before it are hidden."""
+def _read_marker(paths: Paths) -> dict:
+    """{"at": epoch, "rows": n, "size": bytes}. Also reads the old bare-epoch format."""
     try:
         with open(cleared_marker(paths), encoding="utf-8") as f:
-            return to_float(f.read()) or 0.0
+            text = f.read().strip()
     except OSError:
-        return 0.0
+        return {"at": 0.0}
+    try:
+        data = json.loads(text)
+        if isinstance(data, dict):
+            return {"at": to_float(data.get("at")) or 0.0, "rows": data.get("rows"),
+                    "size": data.get("size")}
+    except ValueError:
+        pass
+    return {"at": to_float(text) or 0.0}
+
+
+def get_cleared_at(paths: Paths) -> float:
+    """Epoch of the last 'clear alerts' click, or 0."""
+    return _read_marker(paths)["at"]
 
 
 def set_cleared_at(paths: Paths, when: float) -> None:
-    """Hide current alerts in the dashboard. alerts.csv itself is never modified."""
+    """Hide the alerts logged so far. alerts.csv itself is never modified, so the
+    running IDS (which keeps the file open for appending) is not disturbed.
+
+    The marker remembers how many alert rows the file holds right now, so everything
+    appended afterwards shows up, whatever its packet timestamp says."""
+    data = load_alerts(paths.alerts)
+    try:
+        size = os.path.getsize(paths.alerts)
+    except OSError:
+        size = 0
     tmp = cleared_marker(paths) + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        f.write(repr(float(when)))
+        json.dump({"at": float(when), "rows": len(data["rows"]), "size": size}, f)
     os.replace(tmp, cleared_marker(paths))
 
 
 def visible_alerts(paths: Paths) -> dict:
     data = load_alerts(paths.alerts)
-    cut = get_cleared_at(paths)
-    if cut:
-        data = dict(data, rows=[r for r in data["rows"] if r["epoch"] > cut])
-    return data
+    mk = _read_marker(paths)
+    if not mk["at"]:
+        return data
+    try:
+        size = os.path.getsize(paths.alerts)
+    except OSError:
+        size = 0
+    if isinstance(mk.get("rows"), int) and isinstance(mk.get("size"), int) and size >= mk["size"]:
+        rows = [r for r in data["rows"] if r["id"] >= mk["rows"]]   # appended after the clear
+    else:   # old-format marker, or the log was replaced/truncated: fall back to time
+        rows = [r for r in data["rows"] if r["epoch"] > mk["at"]]
+    return dict(data, rows=rows)
 
 
 def range_start(range_key: str, now: float) -> Optional[float]:
@@ -218,7 +254,9 @@ SORT_KEYS = {
 
 def sort_alerts(rows, sort="time", order="desc"):
     key = SORT_KEYS.get(sort, SORT_KEYS["time"])
-    return sorted(rows, key=lambda r: (key(r), r["epoch"]), reverse=(order != "asc"))
+    # Ties (many alerts share a second) fall back to log order, so among equal
+    # timestamps the alert written last is the newest and comes first.
+    return sorted(rows, key=lambda r: (key(r), r["epoch"], r["id"]), reverse=(order != "asc"))
 
 
 def paginate(rows, limit=DEFAULT_PAGE, offset=0):
@@ -243,7 +281,8 @@ def query_alerts(rows, now, args: dict) -> dict:
     page, limit, offset = paginate(ordered, args.get("limit", DEFAULT_PAGE),
                                    args.get("offset", 0))
     return {"total": len(ordered), "limit": limit, "offset": offset, "alerts": page,
-            "latest_epoch": max((r["epoch"] for r in filtered), default=None)}
+            "latest_epoch": max((r["epoch"] for r in filtered), default=None),
+            "latest_id": max((r["id"] for r in filtered), default=None)}
 
 
 def export_csv(rows) -> str:
@@ -253,11 +292,11 @@ def export_csv(rows) -> str:
         return "'" + s if s[:1] in ("=", "+", "-", "@", "\t", "\r") else s
     out = io.StringIO()
     w = csv.writer(out, lineterminator="\n")
-    w.writerow(lg.ALERT_FIELDS + ["severity"])
+    w.writerow(lg.ALERT_FIELDS)
     for r in rows:
         w.writerow([safe(r["time"]), safe(r["source_ip"]), safe(r["attack_type"]),
                     safe(r["detector"]), safe(r["observed_value"]), safe(r["threshold"]),
-                    safe(r["window_sec"]), r["severity"]])
+                    safe(r["window_sec"]), safe(r["severity"])])
     return out.getvalue()
 
 

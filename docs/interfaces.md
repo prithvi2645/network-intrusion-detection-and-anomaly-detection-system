@@ -4,7 +4,7 @@
 | Field | Type | Notes |
 |---|---|---|
 | timestamp | float | capture time (epoch seconds) |
-| src_ip, dst_ip | str | IPv4 only |
+| src_ip, dst_ip | str | IPv4 onlyokay noe 
 | proto | str | `"TCP"`, `"UDP"`, `"ICMP"`, `"OTHER"` |
 | src_port, dst_port | int \| None | None unless TCP/UDP |
 | tcp_flags | str | letters in order `S F R P A U E C`, e.g. `"S"`, `"SA"`, `"A"`, `"FA"`; `""` if not TCP |

@@ -27,6 +27,7 @@ import json
 import os
 from typing import Callable, Dict, List, Optional, Tuple
 
+from alerts.logger import ml_severity
 from capture.flow_tracker import Flow, FlowTracker
 from capture.kdd_features import KddFeatureExtractor
 from capture.packet_record import PacketRecord
@@ -102,13 +103,19 @@ class MLDetector:
         except ImportError as e:  # pragma: no cover
             raise RuntimeError("ML detection needs: pip install -r requirements.txt") from e
         self._pd = pd
-        with open(os.path.join(model_dir, "model_meta.json")) as fh:
-            self.meta = json.load(fh)
+        try:
+            with open(os.path.join(model_dir, "model_meta.json")) as fh:
+                self.meta = json.load(fh)
+        except (OSError, ValueError) as e:
+            raise RuntimeError(f"ML model metadata unreadable in {model_dir}: {e}") from e
         self.features: List[str] = self.meta["features"]
         self.labels: List[str] = self.meta.get("multiclass_labels", [])
-        self.binary = joblib.load(os.path.join(model_dir, "ids_binary_model.joblib"))
-        mc = os.path.join(model_dir, "ids_multiclass_model.joblib")
-        self.multiclass = joblib.load(mc) if os.path.exists(mc) else None
+        try:
+            self.binary = joblib.load(os.path.join(model_dir, "ids_binary_model.joblib"))
+            mc = os.path.join(model_dir, "ids_multiclass_model.joblib")
+            self.multiclass = joblib.load(mc) if os.path.exists(mc) else None
+        except Exception as e:   # corrupt file, missing xgboost/sklearn, version mismatch ...
+            raise RuntimeError(f"ML model could not be loaded from {model_dir}: {e}") from e
         self.prob_threshold = prob_threshold
         # If set, the threshold is re-read from this file while running, so a change
         # made in the dashboard applies without restarting (overrides prob_threshold).
@@ -131,8 +138,10 @@ class MLDetector:
         self._pending: List[Flow] = []
         self.flows.on_expire(self._pending.append)
         self._last_alert: Dict[Tuple[str, str], float] = {}
+        self._now = 0.0   # newest packet time seen (flows finish lazily, so this != flow end)
 
     def process_record(self, rec: PacketRecord) -> List[dict]:
+        self._now = max(self._now, rec.timestamp)
         if rec.proto == "ICMP":
             # The flow tracker merges all pings between two hosts into ONE flow, but NSL-KDD
             # (and a ping flood) is many connections: count each echo request as its own.
@@ -157,6 +166,7 @@ class MLDetector:
         self.flows.on_expire(self._pending.append)
         self.extractor = KddFeatureExtractor()
         self._last_alert.clear()
+        self._now = 0.0
 
     def _drain(self) -> List[dict]:
         if not self._pending:
@@ -185,8 +195,19 @@ class MLDetector:
             if isinstance(name, int) or str(name).isdigit():
                 name = self.labels[int(name)]
             rule_attack = self.corroborate(flow.src_ip) if self.corroborate else None
+            # The rule window is per SOURCE and "right now", but this flow may have
+            # finished up to flow_idle_timeout ago and may be a different kind of
+            # traffic. Only accept the rule's label if the flow ended inside the
+            # current rule window (concurrent evidence) and fits the flow's protocol.
+            if rule_attack is not None and (
+                    self._now - flow.last_seen > DEFAULT_CONFIG.window_seconds
+                    or (rule_attack == "icmp_flood") != (rows[i]["protocol_type"] == "icmp")):
+                rule_attack = None
             if str(name) == "normal" and probs[i] < DISAGREE_MIN_PROB and rule_attack is None:
                 continue
+            # Concurrent rule evidence for this source names the attack when there is any
+            # (measured counters beat the model's coarse DoS/Probe label); otherwise the
+            # flow's own characteristics decide.
             attack = rule_attack or attack_type_for(str(name), rows[i])
             if attack == "ml_anomaly" and not self.report_unclassified:
                 continue
@@ -204,6 +225,7 @@ class MLDetector:
                 "observed_value": round(float(probs[i]), 4),   # attack probability
                 "threshold": self.prob_threshold,
                 "window_sec": None,
+                "severity": ml_severity(float(probs[i]), self.prob_threshold),
                 "ml_label": str(name),
                 "corroborated": rule_attack is not None,
             })

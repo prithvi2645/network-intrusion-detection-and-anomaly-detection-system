@@ -27,7 +27,7 @@ Rules for whoever calls this module (Members 1, 2 and 4)
   the labels file. For live runs, write labels using the HOST machine's clock,
   not the Kali VM's.
 * Rules are strict greater-than: fire when counter > threshold. Use
-  resolve_attacks() so a port scan does not also raise a SYN-flood alert.
+  resolve_attacks(): each rule reads its own protocol-specific counter.
 
 ------------------------------------------------------------------------
 Tuning workflow (Phase 4, using Member 1's test traffic)
@@ -83,10 +83,13 @@ THRESHOLDS_FILE = os.path.join(LOG_DIR, "thresholds.json")
 TS_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 # First four columns match the project description; the rest help tuning.
-ALERT_FIELDS = [
+LEGACY_ALERT_FIELDS = [
     "timestamp", "source_ip", "attack_type", "detector",
     "observed_value", "threshold", "window_sec",
 ]
+# `severity` is decided by the detection engine (see compute_severity), never by the dashboard.
+ALERT_FIELDS = LEGACY_ALERT_FIELDS + ["severity"]
+SEVERITIES = ("Low", "Medium", "High", "Critical")
 
 # Counters recorded each window.
 METRIC_COUNTERS = ("distinct_ports", "syn_count", "ack_count", "icmp_count")
@@ -141,6 +144,25 @@ def normalize_counters(counters):
     return {COUNTER_ALIASES.get(k, k): v for k, v in counters.items()}
 
 
+def _migrate_legacy_alerts(path):
+    """Add the `severity` column to an alert log written before it existed.
+
+    Old rows get a severity from observed / threshold; rows without both numbers (old ML alerts) get an empty value,
+    which the dashboard shows as Unrated. Written to a temp file then renamed, so
+    the log is never left half-converted.
+    """
+    with open(path, newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    tmp = path + ".migrate"
+    with open(tmp, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=ALERT_FIELDS)
+        w.writeheader()
+        for r in rows:
+            sev = fallback_severity(r.get("observed_value"), r.get("threshold"))
+            w.writerow({**{k: r.get(k, "") for k in LEGACY_ALERT_FIELDS}, "severity": sev})
+    os.replace(tmp, path)
+
+
 def _open_csv_append(path, fields):
     """Open a CSV for appending, writing the header if the file is new/empty.
 
@@ -153,7 +175,9 @@ def _open_csv_append(path, fields):
     if not is_new:
         with open(path, newline="", encoding="utf-8") as f:
             header = next(csv.reader(f), [])
-        if header != list(fields):
+        if header == LEGACY_ALERT_FIELDS and list(fields) == ALERT_FIELDS:
+            _migrate_legacy_alerts(path)
+        elif header != list(fields):
             raise ValueError(
                 f"{path} has columns {header} but {list(fields)} are expected. "
                 "Move or delete the old file and run again.")
@@ -192,10 +216,18 @@ class AlertLogger:
 
     def log_alert(self, source_ip, attack_type, detector="rule",
                   observed_value=None, threshold=None, window_sec=None,
-                  now=None):
-        """Write one alert. Returns True if logged, False if suppressed."""
+                  now=None, severity=None):
+        """Write one alert. Returns True if logged, False if suppressed.
+
+        severity: one of SEVERITIES, calculated by the detector (compute_severity /
+        ml_severity). If omitted it is derived from observed/threshold, never guessed.
+        """
         if detector not in ("rule", "ml"):
             raise ValueError("detector must be 'rule' or 'ml'")
+        if severity is None:
+            severity = fallback_severity(observed_value, threshold)
+        elif severity not in SEVERITIES:
+            raise ValueError(f"severity must be one of {SEVERITIES}")
 
         now = datetime.now().timestamp() if now is None else now
         key = (source_ip, attack_type)
@@ -214,6 +246,7 @@ class AlertLogger:
                 "observed_value": "" if observed_value is None else observed_value,
                 "threshold": "" if threshold is None else threshold,
                 "window_sec": "" if window_sec is None else window_sec,
+                "severity": severity or "",
             }
             self._writer.writerow(row)
             self._file.flush()
@@ -223,7 +256,7 @@ class AlertLogger:
             if observed_value is not None and threshold is not None:
                 extra = f" ({observed_value} > {threshold})"
             print(f"[ALERT] {row['timestamp']} {attack_type} from "
-                  f"{source_ip} [{detector}]{extra}")
+                  f"{source_ip} [{detector}] severity={severity or 'n/a'}{extra}", flush=True)
         return True
 
     def close(self):
@@ -259,18 +292,104 @@ def count_by_attack(path=ALERT_LOG):
 # --------------------------------------------------------------------------
 
 
-def resolve_attacks(counters, thresholds=None):
-    """Return the attack types that fire for one source in one window.
+# Counter each rule really compares to its threshold. Live detection prefers the
+# protocol-aware counters from capture.flow_tracker; the tuning workflow only records
+# ATTACK_METRIC counters, so those are the fallback when the richer ones are absent.
+#   port_scan  distinct ports PROBED on one target host (replies never count)
+#   syn_flood  pure SYNs sent to ONE (host, port): a flood hammers a service, a scan
+#              sends one SYN per port, so a scan can never look like a flood
+#   icmp_flood ICMP echo REQUESTS (type 8); echo replies never count
+RULE_COUNTER = {
+    "port_scan": ("scan_distinct_ports", "distinct_ports"),
+    "syn_flood": ("syn_top_target_count", "syn_count"),
+    "icmp_flood": ("icmp_count",),
+}
 
-    Strict greater-than. A port scan sends many SYNs, so when port_scan fires
-    the syn_flood alert is suppressed (a flood hits one port; a scan hits many).
+
+def rule_value(counters, attack):
+    """The number the `attack` rule compares to its threshold for this source."""
+    c = normalize_counters(counters)
+    for name in RULE_COUNTER[attack]:
+        if name in c:
+            return c[name]
+    return 0
+
+
+def resolve_attacks(counters, thresholds=None):
+    """Attack types that fire for one source in one window, strongest first.
+
+    Strict greater-than. Each rule looks only at its own protocol-specific counter,
+    so rules cannot override one another: a source that scans AND floods gets both
+    alerts. "Strongest" = largest observed/threshold ratio, which makes the first
+    entry (used when a single label is needed) a measured choice, not a fixed priority.
     """
     t = thresholds or DEFAULT_THRESHOLDS
-    c = normalize_counters(counters)
-    fired = [a for a in ATTACK_TYPES if c.get(ATTACK_METRIC[a], 0) > t[a]]
-    if "port_scan" in fired and "syn_flood" in fired:
-        fired.remove("syn_flood")
-    return fired
+    fired = [(rule_value(counters, a) / t[a] if t[a] else float("inf"), a)
+             for a in ATTACK_TYPES if rule_value(counters, a) > t[a]]
+    return [a for _, a in sorted(fired, key=lambda x: -x[0])]
+
+
+# --------------------------------------------------------------------------
+# Severity (calculated by the detection engine)
+# --------------------------------------------------------------------------
+
+# score = intensity as a multiple of the detection threshold. Boundaries below.
+SEVERITY_BOUNDS = ((100.0, "Critical"), (25.0, "High"), (5.0, "Medium"), (0.0, "Low"))
+
+
+def severity_from_score(score):
+    for bound, label in SEVERITY_BOUNDS:
+        if score >= bound:
+            return label
+    return "Low"
+
+
+def severity_rank(label):
+    return SEVERITIES.index(label) if label in SEVERITIES else -1
+
+
+def compute_severity(observed, threshold, window_sec, span_sec):
+    """Severity of a rule alert -> (label, score).
+
+    Two intensity measures, both expressed as a multiple of the threshold:
+      volume = observed / threshold          how far over the limit the count is
+      speed  = rate / (threshold / window)   observed per second over the time the
+               events actually took, against the rate the threshold itself implies
+               (a threshold of 100 per 10 s window = 10 per second)
+    The score is the larger of the two, so a short fast burst that has only just
+    crossed the threshold still rates high, and a slow trickle that barely crosses
+    it rates Low. Span is floored at 0.05 s so a single instant cannot give an infinite rate.
+    Low < 5x, Medium < 25x, High < 100x, Critical >= 100x the threshold.
+    """
+    if observed is None or not threshold or threshold <= 0:
+        return None, None
+    volume = observed / threshold
+    speed = 0.0
+    if window_sec:
+        speed = (observed / max(span_sec or 0.0, 0.05)) / (threshold / window_sec)
+    score = max(volume, speed)
+    return severity_from_score(score), score
+
+
+def ml_severity(probability, prob_threshold):
+    """Severity of an ML alert from how far its attack probability is above the
+    decision threshold (0 = right at it, 1 = certain). Capped at High: a probability
+    alone cannot show traffic volume, so Critical is left to rule-measured intensity."""
+    if probability is None:
+        return None
+    room = max(1.0 - prob_threshold, 1e-9)
+    conf = (probability - prob_threshold) / room
+    return "Low" if conf < 0.4 else "Medium" if conf < 0.75 else "High"
+
+
+def fallback_severity(observed, threshold):
+    """Severity when only observed/threshold are known (legacy callers)."""
+    if observed in (None, "") or threshold in (None, "", 0):
+        return ""
+    try:
+        return severity_from_score(float(observed) / float(threshold))
+    except (TypeError, ValueError, ZeroDivisionError):
+        return ""
 
 
 # --------------------------------------------------------------------------

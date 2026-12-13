@@ -1,6 +1,7 @@
 // Overview page: KPIs, timeline, attack types, recent alerts, rule-based vs ML.
 (function () {
   const { h, $, clear } = IDS;
+  const RECENT_LIMIT = 10;
   const RANGE_NAMES = { "5m": "last 5 minutes", "15m": "last 15 minutes", "1h": "last hour", all: "all time" };
   let range = IDS.urlParams().get("range");
   if (!RANGE_NAMES[range]) range = "1h";
@@ -84,13 +85,19 @@
     box.append(list);
   }
 
-  // ---- recent alerts
+  // ---- recent alerts (rebuilt from the server on every refresh, newest first)
+  let recentSeenId = null;
   function renderRecent(d) {
     const box = $("#recent"); clear(box);
     if (!d.alerts.length) { box.append(IDS.empty("No alerts yet", "Start the IDS and run a test, or use --demo.")); return; }
     const head = ["Time", "Source IP", "Attack type", "Detector", "Severity"];
     const rows = d.alerts.map((a) => [a.time, h("span", { class: "mono", text: a.source_ip }), IDS.attackBadge(a.attack_type), IDS.detBadge(a.detector), IDS.sevBadge(a.severity)]);
-    box.append(h("div", { class: "table-wrap" }, IDS.table(head, rows, { caption: "Eight most recent alerts, host local time" })));
+    const table = IDS.table(head, rows, { caption: "Most recent alerts, newest first, host local time" });
+    // Rows written since the previous refresh get a brief highlight; nothing to click.
+    const trs = table.querySelectorAll("tbody tr");
+    d.alerts.forEach((a, i) => { if (recentSeenId !== null && a.id > recentSeenId) trs[i].classList.add("row-new"); });
+    recentSeenId = d.latest_id;
+    box.append(h("div", { class: "table-wrap" }, table));
   }
 
   // ---- detector comparison (compact) + link to the model page
@@ -123,7 +130,7 @@
     await Promise.all([
       IDS.api.get("/api/summary", rangeP).then((s) => { renderKpis(s); renderBreakdown(s); }),
       IDS.api.get("/api/timeline", rangeP).then(renderTimeline),
-      IDS.api.get("/api/alerts", { range: "all", limit: 8 }).then(renderRecent),
+      IDS.api.get("/api/alerts", { range: "all", sort: "time", order: "desc", limit: RECENT_LIMIT }).then(renderRecent),
       IDS.api.get("/api/detectors", { range: "all" }).then(renderDetectors),
     ]);
   });

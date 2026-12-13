@@ -92,7 +92,7 @@ def generate(directory: str, now: float | None = None) -> Paths:
             w.writerow(header)
             w.writerows(rows)
 
-    write(paths.alerts, lg.ALERT_FIELDS,
+    write(paths.alerts, lg.LEGACY_ALERT_FIELDS,
           [[_ts(r[0]), *[("" if v is None else v) for v in r[1:]]] for r in alerts])
     write(paths.labels, ["start", "end", "label", "src_ip"], labels)
     write(paths.metrics, lg.METRIC_FIELDS, metrics)

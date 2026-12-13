@@ -25,25 +25,38 @@ STAT_KEYS = (
     "packet_count", "byte_count", "packets_per_sec", "distinct_dst_ports",
     "distinct_dst_ips", "syn_count", "synack_count", "ack_count", "rst_count",
     "icmp_echo_request_count", "udp_count",
+    # Protocol-aware detector features (see _SourceState):
+    "scan_distinct_ports",   # most distinct ports PROBED on any one target host
+    "syn_top_target_count",  # most pure SYNs sent to any one (host, port)
+    "window_span",           # seconds between oldest and newest event in the window
 )
 
 
 def _empty_stats() -> Dict[str, float]:
-    return {k: 0 for k in STAT_KEYS} | {"packets_per_sec": 0.0}
+    return {k: 0 for k in STAT_KEYS} | {"packets_per_sec": 0.0, "window_span": 0.0}
 
 
 class _SourceState:
     """Events of one source inside the window, plus incrementally kept counters."""
 
     __slots__ = ("events", "bytes", "ports", "ips", "syn", "synack", "ack",
-                 "rst", "echo", "udp")
+                 "rst", "echo", "udp", "probes", "syn_targets")
 
     def __init__(self) -> None:
-        # event = (ts, dst_ip, dst_port, length, syn, synack, ack, rst, echo, udp)
+        # event = (ts, dst_ip, dst_port, length, syn, synack, ack, rst, echo, udp, probe)
         self.events: Deque[tuple] = deque()
         self.bytes = 0
         self.ports: Counter = Counter()
         self.ips: Counter = Counter()
+        # Ports PROBED per target host. Only packets that open or probe a connection
+        # count (TCP without ACK/RST, i.e. SYN/FIN/NULL/Xmas scans, and UDP) -- never
+        # replies such as RST/ACK or SYN/ACK. On loopback or a gateway the target's
+        # replies carry the SAME source IP, and a reply's destination port is the
+        # attacker's random source port, so counting replies made every SYN flood look
+        # like a port scan.
+        self.probes: Dict[str, Counter] = {}
+        # Pure SYNs per (target host, port): a flood hammers one service, a scan does not.
+        self.syn_targets: Counter = Counter()
         self.syn = self.synack = self.ack = self.rst = self.echo = self.udp = 0
 
     def add(self, r: PacketRecord) -> None:
@@ -54,8 +67,14 @@ class _SourceState:
         rst = int("R" in f)
         echo = int(r.proto == "ICMP" and r.icmp_type == 8)
         udp = int(r.proto == "UDP")
+        probe = int(r.dst_port is not None and (
+            r.proto == "UDP" or (r.proto == "TCP" and "A" not in f and "R" not in f)))
         self.events.append((r.timestamp, r.dst_ip, r.dst_port, r.length,
-                            syn, synack, ack, rst, echo, udp))
+                            syn, synack, ack, rst, echo, udp, probe))
+        if probe:
+            self.probes.setdefault(r.dst_ip, Counter())[r.dst_port] += 1
+        if syn and r.dst_port is not None:
+            self.syn_targets[(r.dst_ip, r.dst_port)] += 1
         self.bytes += r.length
         self.ips[r.dst_ip] += 1
         if r.dst_port is not None:
@@ -67,8 +86,19 @@ class _SourceState:
         """Drop events with timestamp <= cutoff (oldest first)."""
         ev = self.events
         while ev and ev[0][0] <= cutoff:
-            _, dip, dport, length, syn, synack, ack, rst, echo, udp = ev.popleft()
+            _, dip, dport, length, syn, synack, ack, rst, echo, udp, probe = ev.popleft()
             self.bytes -= length
+            if probe:
+                c = self.probes[dip]
+                c[dport] -= 1
+                if c[dport] <= 0:
+                    del c[dport]
+                if not c:
+                    del self.probes[dip]
+            if syn and dport is not None:
+                self.syn_targets[(dip, dport)] -= 1
+                if self.syn_targets[(dip, dport)] <= 0:
+                    del self.syn_targets[(dip, dport)]
             self.ips[dip] -= 1
             if self.ips[dip] <= 0:
                 del self.ips[dip]
@@ -116,6 +146,7 @@ class SourceWindowTracker:
     @staticmethod
     def _to_dict(st: _SourceState, window: float) -> Dict[str, float]:
         n = len(st.events)
+        span = (st.events[-1][0] - st.events[0][0]) if n else 0.0
         return {
             "packet_count": n,
             "byte_count": st.bytes,
@@ -128,6 +159,9 @@ class SourceWindowTracker:
             "rst_count": st.rst,
             "icmp_echo_request_count": st.echo,
             "udp_count": st.udp,
+            "scan_distinct_ports": max((len(c) for c in st.probes.values()), default=0),
+            "syn_top_target_count": max(st.syn_targets.values(), default=0),
+            "window_span": max(span, 0.0),
         }
 
     def get_stats(self, src_ip: str) -> Dict[str, float]:

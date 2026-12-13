@@ -21,6 +21,17 @@ import time
 MAX_PACKETS = 2000   # hard cap per attack
 
 
+def is_admin() -> bool:
+    """Root on Linux/macOS, Administrator on Windows (os.geteuid does not exist there)."""
+    if hasattr(os, "geteuid"):
+        return os.geteuid() == 0
+    try:
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except (AttributeError, OSError):
+        return False
+
+
 def check_target(target: str) -> str:
     ip = ipaddress.ip_address(target)
     if not (ip.is_loopback or ip.is_private):
@@ -76,8 +87,8 @@ def main(argv=None) -> int:
     p.add_argument("--gap", type=float, default=12, help="seconds between attacks in 'all' (default 12, > window)")
     a = p.parse_args(argv)
     target = check_target(a.target)
-    if os.geteuid() != 0:
-        print("ERROR: raw packets need root (use sudo with the venv python)", file=sys.stderr)
+    if not is_admin():
+        print("ERROR: raw packets need root/Administrator (use sudo with the venv python)", file=sys.stderr)
         return 1
     names = list(ATTACKS) if a.attack == "all" else [a.attack]
     for i, name in enumerate(names):

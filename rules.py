@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional, Tuple
 
-from alerts.logger import load_thresholds, resolve_attacks, ATTACK_METRIC, normalize_counters
+from alerts.logger import compute_severity, load_thresholds, resolve_attacks, rule_value
 from capture.flow_tracker import SourceWindowTracker
 from capture.packet_record import PacketRecord
 from config import DEFAULT_CONFIG
@@ -38,27 +38,39 @@ class RuleBasedDetector:
         self._last_alert: Dict[Tuple[str, str], float] = {}
 
     def process_record(self, rec: PacketRecord) -> List[dict]:
-        """Update the window with one packet; return new alerts (usually [])."""
+        """Update the window with one packet; return new alerts (usually []).
+
+        Every rule is evaluated independently on its own protocol-specific counter
+        (see alerts.logger.RULE_COUNTER). A repeat alert for the same source and
+        attack inside the cooldown is suppressed, so one burst is one alert row.
+        Severity is rated at the moment the threshold is crossed (volume and speed).
+        """
         self.tracker.update(rec)
         stats = self.tracker.get_stats(rec.src_ip)
-        counters = normalize_counters(stats)
         alerts = []
         for attack in resolve_attacks(stats, self.thresholds):
+            observed = rule_value(stats, attack)
+            sev, score = compute_severity(observed, self.thresholds[attack],
+                                          self.window_seconds, stats["window_span"])
             key = (rec.src_ip, attack)
             last = self._last_alert.get(key)
             if last is not None and rec.timestamp - last < self.cooldown_seconds:
                 continue
             self._last_alert[key] = rec.timestamp
-            metric = ATTACK_METRIC[attack]
             alerts.append({
                 "timestamp": rec.timestamp,
                 "source_ip": rec.src_ip,
                 "attack_type": attack,
                 "detector": "rule",
-                "observed_value": counters[metric],
+                "observed_value": observed,
                 "threshold": self.thresholds[attack],
                 "window_sec": self.window_seconds,
+                "severity": sev,
+                "severity_score": round(score, 2),
             })
+        if len(self._last_alert) > 10000:   # drop long-expired entries (bounded memory)
+            self._last_alert = {k: v for k, v in self._last_alert.items()
+                                if rec.timestamp - v < self.cooldown_seconds}
         return alerts
 
     def reset(self) -> None:

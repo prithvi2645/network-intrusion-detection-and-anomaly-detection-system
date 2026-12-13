@@ -14,6 +14,9 @@ right now. See ml_detector.py's module docstring.
 from __future__ import annotations
 
 import argparse
+import logging
+import sys
+import traceback
 
 from alerts.logger import ALERT_LOG, AlertLogger, MetricsRecorder, resolve_attacks
 from capture.sniffer import read_pcap, start_capture
@@ -60,31 +63,55 @@ def main(argv=None) -> int:
     if a.detector in ("ml", "both"):
         from ml_detector import DEFAULT_PROB_THRESHOLD, MLDetector, threshold_file
         fixed = a.ml_threshold is not None
-        ml = MLDetector(prob_threshold=a.ml_threshold if fixed else DEFAULT_PROB_THRESHOLD,
-                        threshold_path=None if fixed else threshold_file(a.alerts_path or ALERT_LOG),
-                        report_unclassified=a.ml_unclassified, corroborate=corroborate)
-        print(f"ML threshold: {ml.prob_threshold} "
-              f"({'fixed by --ml-threshold' if fixed else 'changeable from the dashboard'})")
+        try:
+            ml = MLDetector(prob_threshold=a.ml_threshold if fixed else DEFAULT_PROB_THRESHOLD,
+                            threshold_path=None if fixed else threshold_file(a.alerts_path or ALERT_LOG),
+                            report_unclassified=a.ml_unclassified, corroborate=corroborate)
+        except Exception as e:
+            # Never pretend ML is running. In "both" mode the rule engine still works.
+            print(f"ERROR: ML detector unavailable: {e}", file=sys.stderr)
+            if a.detector == "ml":
+                return 2
+            print("WARNING: continuing with the RULE-BASED detector only.", file=sys.stderr)
+            use_rules = True
+        else:
+            print(f"ML threshold: {ml.prob_threshold} "
+                  f"({'fixed by --ml-threshold' if fixed else 'changeable from the dashboard'})")
+    print(f"Detection active: {'rule ' if use_rules else ''}{'ml' if ml else ''}".rstrip(), flush=True)
     log = AlertLogger(*([a.alerts_path] if a.alerts_path else []), cooldown_sec=0)  # the detector already applies its cooldown
     rec_m = MetricsRecorder() if a.record_metrics else None
     next_cut = [None]
 
+    ml_errors = [0]
+
+    def run_ml(fn, *args):
+        """ML failures are reported loudly and never stop the rule engine."""
+        try:
+            return fn(*args)
+        except Exception:
+            ml_errors[0] += 1
+            if ml_errors[0] <= 3 or ml_errors[0] % 100 == 0:
+                print(f"ERROR: ML detector failed (failure #{ml_errors[0]}); rule detection continues:\n"
+                      + traceback.format_exc(), file=sys.stderr, flush=True)
+            return []
+
     def log_ml(alerts):
         for al in alerts:   # probability is not a counter/threshold pair, so it is not logged as one
-            log.log_alert(al["source_ip"], al["attack_type"], "ml", now=al["timestamp"])
+            log.log_alert(al["source_ip"], al["attack_type"], "ml", now=al["timestamp"],
+                          severity=al.get("severity"))
 
     def handle(rec):
         # Always run the rule engine so its window is current for `corroborate`,
         # even in --detector ml mode; only its own alerts are gated by use_rules.
         rule_alerts = det.process_record(rec)
         if ml:
-            log_ml(ml.process_record(rec))
+            log_ml(run_ml(ml.process_record, rec))
         if not use_rules:
             return
         for al in rule_alerts:
             log.log_alert(al["source_ip"], al["attack_type"], "rule",
                           al["observed_value"], al["threshold"], a.window,
-                          now=al["timestamp"])
+                          now=al["timestamp"], severity=al["severity"])
         if rec_m:
             if next_cut[0] is None:
                 next_cut[0] = rec.timestamp + a.window
@@ -101,9 +128,12 @@ def main(argv=None) -> int:
             start_capture(handle, iface=a.iface, bpf_filter=a.bpf)
     except KeyboardInterrupt:
         pass
+    except PermissionError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
     finally:
         if ml:
-            log_ml(ml.flush())
+            log_ml(run_ml(ml.flush))
         log.close()
         if rec_m:
             rec_m.close()

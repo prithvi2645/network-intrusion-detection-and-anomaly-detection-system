@@ -93,7 +93,9 @@ Unknown attack types (e.g. a future ML label) are shown with a neutral "Other" s
 (host local) and counts **per interval**. The dashboard divides by the gap between rows to get per-second rates.
 `main.py` does not write this file yet (needs a teammate).
 
-### Severity heuristic
-Presentation only, not a detector output: ratio = observed ÷ threshold. ≥ 10 High, ≥ 3 Medium, otherwise Low.
-If either number is missing (e.g. ML alerts) the severity is "Unrated".
+### Severity
+Calculated by the detection engine and stored in alerts.csv (`severity` column). Score = max(volume, speed) as a
+multiple of the threshold (volume = observed ÷ threshold; speed = observed per second ÷ the rate the threshold
+implies). Low < 5×, Medium < 25×, High < 100×, Critical ≥ 100×. ML alerts are rated from model confidence
+(Low/Medium/High). Older rows without the column fall back to observed ÷ threshold or "Unrated".
 "Last 5 min / 15 min / hour" are relative to the host's clock now, so replaying an old pcap needs the **All** range.
